@@ -1,4 +1,4 @@
-FROM chromedp/headless-shell:160.0.8171.0
+FROM chromedp/headless-shell:160.0.8195.7
 
 RUN apt update && apt install -y ca-certificates
 
