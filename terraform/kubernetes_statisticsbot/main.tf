@@ -80,7 +80,7 @@ resource "kubernetes_deployment" "statisticsbot" {
             }
             env {
               name  = "OLLAMA_MODEL"
-              value = "qwen3.8-27b"
+              value = "qwen3.6-35b-a3b"
             }
             env {
               name  = "AWS_OLLAMA_API_KEY"
