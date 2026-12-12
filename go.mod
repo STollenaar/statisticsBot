@@ -18,7 +18,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
 	github.com/klauspost/compress v1.20.5
-	github.com/knights-analytics/hugot v0.9.0
+	github.com/knights-analytics/hugot v0.9.1
 	github.com/marcboeker/go-duckdb/v2 v2.4.3
 	github.com/stollenaar/aws-rotating-credentials-provider/credentials v0.0.0-20250330204128-299effe6093c
 	golang.org/x/text v0.45.0
@@ -53,6 +53,7 @@ require (
 	github.com/duckdb/duckdb-go-bindings/linux-amd64 v0.1.21 // indirect
 	github.com/duckdb/duckdb-go-bindings/linux-arm64 v0.1.21 // indirect
 	github.com/duckdb/duckdb-go-bindings/windows-amd64 v0.1.21 // indirect
+	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/eliben/go-sentencepiece v0.7.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20250417205406-170dfdcf87d1 // indirect
@@ -64,20 +65,21 @@ require (
 	github.com/gobwas/ws v1.4.0 // indirect
 	github.com/goccy/go-json v0.10.5 // indirect
 	github.com/gofrs/flock v0.13.2 // indirect
-	github.com/gomlx/compute v0.1.33 // indirect
-	github.com/gomlx/compute-onnx v0.1.33 // indirect
+	github.com/gomlx/compute v0.1.41 // indirect
+	github.com/gomlx/compute-cuda v0.1.6 // indirect
+	github.com/gomlx/compute-onnx v0.1.42 // indirect
 	github.com/gomlx/exceptions v0.0.3 // indirect
-	github.com/gomlx/go-huggingface v0.4.40 // indirect
-	github.com/gomlx/go-xla v0.4.33 // indirect
-	github.com/gomlx/gomlx v0.28.39 // indirect
-	github.com/gomlx/onnx-gomlx v0.5.36 // indirect
+	github.com/gomlx/go-huggingface v0.4.49 // indirect
+	github.com/gomlx/go-xla v0.4.41 // indirect
+	github.com/gomlx/gomlx v0.28.48 // indirect
+	github.com/gomlx/onnx-gomlx v0.5.45 // indirect
 	github.com/google/flatbuffers v25.2.10+incompatible // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/knights-analytics/ortgenai v0.3.6 // indirect
 	github.com/marcboeker/go-duckdb/arrowmapping v0.0.21 // indirect
 	github.com/marcboeker/go-duckdb/mapping v0.0.21 // indirect
-	github.com/microsoft/onnxruntime/go v0.0.0-20261117191608-63163cb01727 // indirect
+	github.com/microsoft/onnxruntime/go v0.0.0-20261212055758-f7dc7e6c9ae7 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
 	github.com/pierrec/lz4/v4 v4.1.26 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
@@ -92,13 +94,13 @@ require (
 	github.com/zeebo/xxh3 v1.0.2 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/crypto v0.55.0 // indirect
-	golang.org/x/exp v0.0.0-20261124000051-d6646c509b6d // indirect
-	golang.org/x/image v0.48.0 // indirect
-	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/exp v0.0.0-20261211212107-2c960c75c82f // indirect
+	golang.org/x/image v0.49.0 // indirect
+	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb // indirect
-	golang.org/x/tools v0.53.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/telemetry v0.0.0-20261209163622-71384a4e5764 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
