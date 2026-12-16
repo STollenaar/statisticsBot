@@ -312,6 +312,8 @@ github.com/aws/aws-sdk-go-v2/service/ssm v1.85.1 h1:gJ0Of7uk+7dv/URFF61qkUYvm5jY
 github.com/aws/aws-sdk-go-v2/service/ssm v1.85.1/go.mod h1:FOWMIP9/T+Xa5Qb1dkqiarXbNOEFscuoI6COCAx/Y08=
 github.com/aws/aws-sdk-go-v2/service/ssm v1.86.0 h1:knXMnbQ6ayrsXlxdqhCuaOLIAc371owWu9Y2vTP045c=
 github.com/aws/aws-sdk-go-v2/service/ssm v1.86.0/go.mod h1:ZWeTTzxp8o5xOTDvZAglpTLOrcPxi/2vw6YcU/BnDvo=
+github.com/aws/aws-sdk-go-v2/service/ssm v1.86.1 h1:Xhz/X88y3xoDCObo42KK2i55OkTngR6cbX3uE8k7oxo=
+github.com/aws/aws-sdk-go-v2/service/ssm v1.86.1/go.mod h1:GRIeQZxlBFvaZzoFE4Ovz8p4u3uFf7EfFR09zI341FY=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.5 h1:ANAoa+qt3/9kXnvQVgUyxcTzhzZf4DqaBS+M2DQrELU=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.5/go.mod h1:vsMi+SSR7xGQXtV430LVi49qbv/R+U+upHHSp1W/+QI=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.6 h1:9MWBzvq9u5G2USGms+OXYD9sERXyK1zqP6LBrsysvXU=
