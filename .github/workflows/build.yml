@@ -65,16 +65,34 @@ jobs:
       - name: Build Go Binary
         run: |
           mkdir -p build
-          cd cmd/statisticsbot
-          # Dynamically linked on purpose. DuckDB extensions are shared objects
-          # loaded with dlopen, which a fully static binary cannot do: with
-          # -extldflags "-static" the process dumps core on LOAD quack. The
-          # runtime image is Debian with glibc and libstdc++, so linking against
-          # them is fine, and the builder's glibc is older than the runtime's.
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../../build/statisticsbot
-          cd ../..
-          # Same DuckDB version and platform as the binary above; the image
-          # ships these so it never fetches code at runtime.
+          # Built in a container rather than on the runner, and that is the
+          # whole point of this step.
+          #
+          # The binary links glibc dynamically because DuckDB extensions are
+          # shared objects opened with dlopen, which a fully static binary
+          # cannot do: with -extldflags "-static" the process dumps core on
+          # LOAD quack. A dynamic binary then has to be built against a glibc no
+          # newer than the runtime image's, and the runner is not that: this
+          # broke when ubuntu-latest moved to glibc 2.43 while the runtime image
+          # (Debian trixie) is on 2.41, giving
+          #   /app: /lib/x86_64-linux-gnu/libm.so.6: version `GLIBC_2.43' not found
+          # bookworm is 2.36, so the result runs on trixie and on anything
+          # newer. Keep the Go version here in step with go.mod; the image's
+          # toolchain auto-upgrades if go.mod asks for more.
+          #
+          # safe.directory because the checkout belongs to the runner's user
+          # while the container runs as root, and without it Go cannot read git
+          # for the VCS stamp that GET /debug reports as the build revision.
+          docker run --rm \
+            -v "$PWD":/src -w /src \
+            -v "$HOME/go/pkg/mod":/go/pkg/mod \
+            golang:1.27-bookworm \
+            sh -c 'git config --global --add safe.directory /src \
+              && cd cmd/statisticsbot \
+              && CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../../build/statisticsbot'
+          # Downloads keyed by DuckDB version and platform, so these are the
+          # same files wherever they are fetched; the image ships them so the
+          # container never pulls code at runtime.
           go run ./tools/duckdb-ext build/duckdb_extensions quack httpfs
 
       - name: Configure AWS credentials
