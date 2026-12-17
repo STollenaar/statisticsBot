@@ -68,6 +68,23 @@ type Config struct {
 	BACKUP_RECIPIENTS     string
 	AWS_BACKUP_RECIPIENTS string
 
+	// QUACK_LISTEN is a quack URI the read-only DuckDB server listens on, such
+	// as quack:0.0.0.0:9494. Empty leaves the server off, which is the default.
+	QUACK_LISTEN string
+	// QUACK_TOKEN is the shared secret clients attach with; at least 16
+	// characters. AWS_QUACK_TOKEN names the SSM parameter holding it instead.
+	QUACK_TOKEN     string
+	AWS_QUACK_TOKEN string
+	// QUACK_DISABLE_SSL set to "true" serves plain HTTP on a non-local address,
+	// for behind a TLS proxy or a port-forward.
+	QUACK_DISABLE_SSL string
+	// QUACK_ALLOW_WRITES set to "true" drops the read-only filter, for a
+	// one-off import. Off unless asked for, and reset on every start.
+	QUACK_ALLOW_WRITES string
+	// DUCKDB_EXTENSION_DIRECTORY is where the quack and httpfs extensions are.
+	// The image ships them; empty downloads them on first use.
+	DUCKDB_EXTENSION_DIRECTORY string
+
 	// BACKUP_ENCRYPTION set to "off" uploads plaintext. Backups carry every
 	// message in the guild, so the insecure path has to be asked for out loud
 	// rather than being what happens when a variable is missing.
@@ -91,36 +108,42 @@ func init() {
 	}
 
 	ConfigFile = &Config{
-		AWS_REGION:               os.Getenv("AWS_REGION"),
-		DISCORD_TOKEN:            os.Getenv("DISCORD_TOKEN"),
-		DEBUG:                    envBool("DEBUG"),
-		AWS_PARAMETER_NAME:       os.Getenv("AWS_PARAMETER_NAME"),
-		DUCKDB_PATH:              os.Getenv("DUCKDB_PATH"),
-		TERMINAL_REGEX:           os.Getenv("TERMINAL_REGEX"),
-		OLLAMA_URL:               os.Getenv("OLLAMA_URL"),
-		OLLAMA_MODEL:             os.Getenv("OLLAMA_MODEL"),
-		OLLAMA_AUTH_TYPE:         os.Getenv("OLLAMA_AUTH_TYPE"),
-		OLLAMA_AUTH_USERNAME:     os.Getenv("OLLAMA_AUTH_USERNAME"),
-		OLLAMA_AUTH_PASSWORD:     os.Getenv("OLLAMA_AUTH_PASSWORD"),
-		OLLAMA_API_KEY:           os.Getenv("OLLAMA_API_KEY"),
-		AWS_OLLAMA_AUTH_USERNAME: os.Getenv("AWS_OLLAMA_AUTH_USERNAME"),
-		AWS_OLLAMA_AUTH_PASSWORD: os.Getenv("AWS_OLLAMA_AUTH_PASSWORD"),
-		AWS_OLLAMA_API_KEY:       os.Getenv("AWS_OLLAMA_API_KEY"),
-		HTTP_AUTH_TOKEN:          os.Getenv("HTTP_AUTH_TOKEN"),
-		AWS_HTTP_AUTH_TOKEN:      os.Getenv("AWS_HTTP_AUTH_TOKEN"),
-		HEALTH_PORT:              os.Getenv("HEALTH_PORT"),
-		ADMIN_USER_ID:            os.Getenv("ADMIN_USER_ID"),
-		B2_BUCKET:                os.Getenv("B2_BUCKET"),
-		B2_PREFIX:                os.Getenv("B2_PREFIX"),
-		B2_REGION:                os.Getenv("B2_REGION"),
-		B2_ENDPOINT:              os.Getenv("B2_ENDPOINT"),
-		B2_KEY_ID:                os.Getenv("B2_KEY_ID"),
-		AWS_B2_KEY_ID:            os.Getenv("AWS_B2_KEY_ID"),
-		B2_APPLICATION_KEY:       os.Getenv("B2_APPLICATION_KEY"),
-		AWS_B2_APPLICATION_KEY:   os.Getenv("AWS_B2_APPLICATION_KEY"),
-		BACKUP_RECIPIENTS:        os.Getenv("BACKUP_RECIPIENTS"),
-		AWS_BACKUP_RECIPIENTS:    os.Getenv("AWS_BACKUP_RECIPIENTS"),
-		BACKUP_ENCRYPTION:        os.Getenv("BACKUP_ENCRYPTION"),
+		AWS_REGION:                 os.Getenv("AWS_REGION"),
+		DISCORD_TOKEN:              os.Getenv("DISCORD_TOKEN"),
+		DEBUG:                      envBool("DEBUG"),
+		AWS_PARAMETER_NAME:         os.Getenv("AWS_PARAMETER_NAME"),
+		DUCKDB_PATH:                os.Getenv("DUCKDB_PATH"),
+		TERMINAL_REGEX:             os.Getenv("TERMINAL_REGEX"),
+		OLLAMA_URL:                 os.Getenv("OLLAMA_URL"),
+		OLLAMA_MODEL:               os.Getenv("OLLAMA_MODEL"),
+		OLLAMA_AUTH_TYPE:           os.Getenv("OLLAMA_AUTH_TYPE"),
+		OLLAMA_AUTH_USERNAME:       os.Getenv("OLLAMA_AUTH_USERNAME"),
+		OLLAMA_AUTH_PASSWORD:       os.Getenv("OLLAMA_AUTH_PASSWORD"),
+		OLLAMA_API_KEY:             os.Getenv("OLLAMA_API_KEY"),
+		AWS_OLLAMA_AUTH_USERNAME:   os.Getenv("AWS_OLLAMA_AUTH_USERNAME"),
+		AWS_OLLAMA_AUTH_PASSWORD:   os.Getenv("AWS_OLLAMA_AUTH_PASSWORD"),
+		AWS_OLLAMA_API_KEY:         os.Getenv("AWS_OLLAMA_API_KEY"),
+		HTTP_AUTH_TOKEN:            os.Getenv("HTTP_AUTH_TOKEN"),
+		AWS_HTTP_AUTH_TOKEN:        os.Getenv("AWS_HTTP_AUTH_TOKEN"),
+		HEALTH_PORT:                os.Getenv("HEALTH_PORT"),
+		ADMIN_USER_ID:              os.Getenv("ADMIN_USER_ID"),
+		B2_BUCKET:                  os.Getenv("B2_BUCKET"),
+		B2_PREFIX:                  os.Getenv("B2_PREFIX"),
+		B2_REGION:                  os.Getenv("B2_REGION"),
+		B2_ENDPOINT:                os.Getenv("B2_ENDPOINT"),
+		B2_KEY_ID:                  os.Getenv("B2_KEY_ID"),
+		AWS_B2_KEY_ID:              os.Getenv("AWS_B2_KEY_ID"),
+		B2_APPLICATION_KEY:         os.Getenv("B2_APPLICATION_KEY"),
+		AWS_B2_APPLICATION_KEY:     os.Getenv("AWS_B2_APPLICATION_KEY"),
+		BACKUP_RECIPIENTS:          os.Getenv("BACKUP_RECIPIENTS"),
+		AWS_BACKUP_RECIPIENTS:      os.Getenv("AWS_BACKUP_RECIPIENTS"),
+		BACKUP_ENCRYPTION:          os.Getenv("BACKUP_ENCRYPTION"),
+		QUACK_LISTEN:               os.Getenv("QUACK_LISTEN"),
+		QUACK_TOKEN:                os.Getenv("QUACK_TOKEN"),
+		AWS_QUACK_TOKEN:            os.Getenv("AWS_QUACK_TOKEN"),
+		QUACK_DISABLE_SSL:          os.Getenv("QUACK_DISABLE_SSL"),
+		QUACK_ALLOW_WRITES:         os.Getenv("QUACK_ALLOW_WRITES"),
+		DUCKDB_EXTENSION_DIRECTORY: os.Getenv("DUCKDB_EXTENSION_DIRECTORY"),
 	}
 	if ConfigFile.TERMINAL_REGEX == "" {
 		ConfigFile.TERMINAL_REGEX = `(\.|,|:|;|\?|!)$`
@@ -265,6 +288,21 @@ func GetB2KeyID() (string, error) {
 		return "", fmt.Errorf("neither B2_KEY_ID nor AWS_B2_KEY_ID is set")
 	}
 	return getAWSParameter(ConfigFile.AWS_B2_KEY_ID)
+}
+
+// GetQuackToken returns the shared secret for the read-only DuckDB server.
+//
+// Reports an error rather than exiting, like the other backup-adjacent getters:
+// a misconfigured query server must not take the Discord side of the bot down
+// with it.
+func GetQuackToken() (string, error) {
+	if ConfigFile.QUACK_TOKEN != "" {
+		return ConfigFile.QUACK_TOKEN, nil
+	}
+	if ConfigFile.AWS_QUACK_TOKEN == "" {
+		return "", nil
+	}
+	return getAWSParameter(ConfigFile.AWS_QUACK_TOKEN)
 }
 
 // GetBackupRecipients returns the age public keys backups are encrypted to.

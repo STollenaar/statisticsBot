@@ -23,6 +23,14 @@ const (
 	AND date BETWEEN ? AND ?
 `
 
+	MoodQuery = `
+	SELECT %s, %s AS value
+	FROM latest_messages m
+	JOIN message_moods mm ON mm.id = m.id
+	WHERE m.guild_id = ?
+	AND m.date BETWEEN ? AND ?
+`
+
 	ReactionQuery = `
 	SELECT %s, %s AS value
 	FROM reactions
@@ -46,6 +54,12 @@ func (c *ChartTracker) buildQuery(start, end time.Time) (query string, err error
 		aggExpr = "COUNT(*)"
 	case "avg_length":
 		aggExpr = "AVG(LENGTH(content))"
+	case "intensity":
+		// The classifier is multi-label, so score is the confidence of the single
+		// winning emotion rather than a share of anything. Averaging it says how
+		// clear-cut the readings were, which is a different question from how
+		// often an emotion won.
+		aggExpr = "AVG(mm.score)"
 	case "freq":
 		aggExpr = fmt.Sprintf(
 			"COUNT(*) * 1.0 / DATEDIFF('day', DATE '%s', DATE '%s')",
@@ -66,9 +80,24 @@ func (c *ChartTracker) buildQuery(start, end time.Time) (query string, err error
 	case MetricType{Category: "single", Metric: "date"}:
 		selectExpr, groupField = "strftime('%Y-%m-%d', date) AS xaxes", "strftime('%Y-%m-%d', date)"
 	case MetricType{Category: "single", Metric: "month"}:
-		selectExpr, groupField = "strftime('%%Y-%%m', date) AS xaxes", "strftime('%%Y-%%m', date)"
+		selectExpr, groupField = "strftime('%Y-%m', date) AS xaxes", "strftime('%Y-%m', date)"
 	case MetricType{Category: "single", Metric: "channel"}:
 		selectExpr, groupField = "channel_id AS xaxes", "channel_id"
+	case MetricType{Category: "single", Metric: "reaction"}:
+		// The emoji itself on the axis. Without this the reaction metrics could
+		// only be grouped by who reacted or where, never by which emoji, which
+		// is the question the data is most obviously for.
+		selectExpr, groupField = "reaction AS xaxes", "reaction"
+	case MetricType{Category: "mood", Metric: "label"}:
+		selectExpr, groupField = "mm.label AS xaxes", "mm.label"
+	case MetricType{Category: "mood", Metric: "user", MultiAxes: true}:
+		selectExpr, groupField = "mm.label AS yaxes, m.author_id AS xaxes", "mm.label, m.author_id"
+	case MetricType{Category: "mood", Metric: "channel", MultiAxes: true}:
+		selectExpr, groupField = "mm.label AS yaxes, m.channel_id AS xaxes", "mm.label, m.channel_id"
+	case MetricType{Category: "mood", Metric: "hour", MultiAxes: true}:
+		selectExpr, groupField = "strftime('%H', m.date) AS yaxes, mm.label AS xaxes", "strftime('%H', m.date), mm.label"
+	case MetricType{Category: "mood", Metric: "date", MultiAxes: true}:
+		selectExpr, groupField = "mm.label AS yaxes, strftime('%Y-%m-%d', m.date) AS xaxes", "mm.label, strftime('%Y-%m-%d', m.date)"
 	case MetricType{Category: "channel", Metric: "user", MultiAxes: true}:
 		selectExpr, groupField = "channel_id AS yaxes, author_id AS xaxes", "channel_id, author_id"
 	case MetricType{Category: "reaction", Metric: "user", MultiAxes: true}:
@@ -82,11 +111,16 @@ func (c *ChartTracker) buildQuery(start, end time.Time) (query string, err error
 	}
 
 	orderByField := "value DESC"
-	if c.GroupBy.Metric == "date" {
+	switch c.GroupBy.Metric {
+	case "date", "month", "hour":
+		// A time axis has to run in time order; sorting it by value would draw a
+		// line chart that descends by construction.
 		orderByField = fmt.Sprintf("%s ASC", groupField)
 	}
 
 	switch c.Metric.Category {
+	case "mood":
+		query = fmt.Sprintf(MoodQuery, selectExpr, aggExpr)
 	case "reaction":
 		query = fmt.Sprintf(ReactionQuery, selectExpr, aggExpr)
 	case "interaction":

@@ -16,6 +16,13 @@ resource "kubernetes_service_v1" "statisticsbot" {
       target_port = 8080
       port        = 80
     }
+    # Read-only DuckDB server. ClusterIP only: the token is the sole thing in
+    # front of the whole message history, so it is not for an Ingress.
+    port {
+      name        = "quack"
+      target_port = 9494
+      port        = 9494
+    }
   }
 }
 

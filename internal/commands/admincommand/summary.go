@@ -177,6 +177,7 @@ func summaryDownloadComponents(event *events.ComponentInteractionCreate, id stri
 		Unit        string             `json:"unit"`
 		RequestedAt string             `json:"requested_at"`
 		Status      string             `json:"status"`
+		Error       string             `json:"error,omitempty"`
 		Messages    []util.SummaryBody `json:"messages"`
 		RawResponse string             `json:"raw_response"`
 	}{
@@ -186,6 +187,7 @@ func summaryDownloadComponents(event *events.ComponentInteractionCreate, id stri
 		Unit:        inv.Unit,
 		RequestedAt: inv.RequestedAt.Format("2006-01-02T15:04:05Z"),
 		Status:      inv.Status,
+		Error:       inv.Error,
 		Messages:    messages,
 		RawResponse: inv.RawResponse,
 	}
@@ -296,6 +298,8 @@ func summaryRetryComponents(id string) []discord.LayoutComponent {
 			status := "success"
 			if err != nil {
 				status = "failed"
+				slog.Error("Summary retry failed",
+					slog.String("invocation", parentID), slog.Any("err", err))
 			} else if len(summaries.Summaries) == 0 {
 				status = "empty"
 			}
@@ -303,7 +307,7 @@ func summaryRetryComponents(id string) []discord.LayoutComponent {
 			// Preserve the previous try by storing the retry as a new row linked
 			// to the original attempt instead of overwriting it.
 			retryID := uuid.New().String()
-			if saveErr := database.SaveSummaryRetry(retryID, parentID, inv.GuildID, inv.ChannelID, inv.Unit, inv.MessagesJSON, rawResponse, status); saveErr != nil {
+			if saveErr := database.SaveSummaryRetry(retryID, parentID, inv.GuildID, inv.ChannelID, inv.Unit, inv.MessagesJSON, rawResponse, status, err); saveErr != nil {
 				slog.Warn("Failed to save summary retry", slog.Any("err", saveErr))
 			}
 
@@ -402,6 +406,11 @@ func summaryPostComponents(event *events.ComponentInteractionCreate, id string) 
 	}
 }
 
+// errorPreviewLength is how much of a failure's reason is shown inline. A whole
+// list page of failures has to fit in one Discord message alongside everything
+// else, so this is a preview; the full text is in the JSON export.
+const errorPreviewLength = 300
+
 // invocationRows renders the header line and action buttons for a single
 // invocation. The label is prefixed to the header so retries can be visually
 // nested beneath the original attempt.
@@ -413,6 +422,15 @@ func invocationRows(inv database.SummaryInvocation, label string) []discord.Cont
 				inv.RequestedAt.Format("2006-01-02 15:04:05"),
 			),
 		},
+	}
+	// The reason, inline, so a failure can be understood from the list rather
+	// than only by downloading the JSON. Truncated because Discord caps a
+	// message at 4000 characters across all its components and a quoted HTML
+	// error page from a proxy will happily exceed that on its own.
+	if inv.Error != "" {
+		rows = append(rows, discord.TextDisplayComponent{
+			Content: fmt.Sprintf("> %s", truncate(inv.Error, errorPreviewLength)),
+		})
 	}
 	actionRow := discord.ActionRowComponent{
 		Components: []discord.InteractiveComponent{

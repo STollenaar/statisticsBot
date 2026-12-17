@@ -21,7 +21,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/stollenaar/statisticsbot/internal/util"
 
-	duckdb "github.com/marcboeker/go-duckdb/v2" // DuckDB Go driver
+	duckdb "github.com/duckdb/duckdb-go/v2" // DuckDB Go driver
 )
 
 var (

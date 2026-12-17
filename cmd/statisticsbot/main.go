@@ -281,6 +281,18 @@ func main() {
 		jobs.ResumeInterrupted(client)
 	}
 
+	// A read-only DuckDB server for outside tools, off unless QUACK_LISTEN is
+	// set. Started after database.Init so the schema a client sees is the
+	// migrated one, and failures are logged rather than fatal: the bot's job is
+	// Discord, and an unavailable query port should not stop it doing that.
+	if quack, enabled, err := database.QuackConfigFromEnv(); err != nil {
+		slog.Error("quack server not started", slog.Any("err", err))
+	} else if enabled {
+		if err := database.StartQuackServer(quack); err != nil {
+			slog.Error("quack server not started", slog.Any("err", err))
+		}
+	}
+
 	apiServer := routes.CreateRouter(client)
 
 	sc := make(chan os.Signal, 1)

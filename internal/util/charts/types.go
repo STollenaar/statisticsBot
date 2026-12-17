@@ -17,7 +17,20 @@ const (
 	LineChart     ChartType = "line"
 	SunburstChart ChartType = "sunburst"
 	HeatmapChart  ChartType = "heatmap"
-	InvalidChart  ChartType = "invalid"
+	// ThemeRiverChart stacks a category's share over time as a flowing band. It
+	// suits the mood and topic breakdowns, where what matters is how the mix
+	// shifted rather than the absolute totals.
+	ThemeRiverChart ChartType = "themeriver"
+	// RadarChart compares a handful of subjects across the same axes, for
+	// example two users over the emotion labels.
+	RadarChart ChartType = "radar"
+	// ScatterChart plots messages in two continuous dimensions, which is what the
+	// semantic projection needs; every other chart here has a category axis.
+	ScatterChart ChartType = "scatter"
+	// NetworkChart is a force-directed graph. Named "network" rather than "graph"
+	// because the form's existing wording already calls a line chart a "Graph".
+	NetworkChart ChartType = "network"
+	InvalidChart ChartType = "invalid"
 )
 
 type MetricType struct {
@@ -27,12 +40,27 @@ type MetricType struct {
 }
 
 // ChartData Basic count group for the max command
+//
+// Xaxes/Yaxes hold the raw grouping keys (an author id, a channel id, an emoji
+// name) and XLabel/YLabel their display form, resolved once in getData so the
+// renderers never need the Discord caches.
 type ChartData struct {
 	Xaxes  string  `json:"xAxes"`
 	Yaxes  string  `json:"yAxes"`
 	XLabel string  `json:"xLabel"`
 	YLabel string  `json:"yLabel"`
 	Value  float64 `json:"value"`
+
+	// Point is the position on a chart whose axes are both continuous, which is
+	// only the semantic projection. Everywhere else the position comes from the
+	// category axes and this is zero.
+	Point *Point `json:"point,omitempty"`
+}
+
+// Point is a position in two continuous dimensions.
+type Point struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
 }
 
 type DateRange struct {
@@ -83,6 +111,14 @@ func GetChartType(in string) ChartType {
 		return SunburstChart
 	case "heatmap":
 		return HeatmapChart
+	case "themeriver":
+		return ThemeRiverChart
+	case "radar":
+		return RadarChart
+	case "scatter":
+		return ScatterChart
+	case "network":
+		return NetworkChart
 	default:
 		return InvalidChart
 	}

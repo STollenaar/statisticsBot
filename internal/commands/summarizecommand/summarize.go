@@ -124,9 +124,14 @@ func (s SummarizeCommand) Handler(event *events.ApplicationCommandInteractionCre
 	// Get and create the summary
 	summaries, rawResponse, err := GetSummary(messages)
 	if err != nil {
-		database.UpdateSummaryInvocation(invID, rawResponse, "failed")
+		// Recorded against the invocation, not just logged: the admin view and
+		// its JSON export are where a failure is looked at, often days later and
+		// after the pod that logged it is gone.
+		if saveErr := database.UpdateSummaryInvocation(invID, rawResponse, "failed", err); saveErr != nil {
+			slog.Error("Failed to record the summary failure", slog.String("invocation", invID), slog.Any("err", saveErr))
+		}
 		eString := "error happened while trying to generate the summaries"
-		slog.Error("summarize error", slog.Any("err", err))
+		slog.Error("summarize error", slog.String("invocation", invID), slog.Any("err", err))
 		_, err = event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), discord.MessageUpdate{
 			Content: &eString,
 		})
@@ -136,7 +141,9 @@ func (s SummarizeCommand) Handler(event *events.ApplicationCommandInteractionCre
 		return
 	}
 	if len(summaries.Summaries) == 0 {
-		database.UpdateSummaryInvocation(invID, rawResponse, "empty")
+		if saveErr := database.UpdateSummaryInvocation(invID, rawResponse, "empty", nil); saveErr != nil {
+			slog.Error("Failed to record the empty summary", slog.String("invocation", invID), slog.Any("err", saveErr))
+		}
 		eString := "summarize returned empty, clanker likely had an oopsie"
 		_, err = event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), discord.MessageUpdate{
 			Content: &eString,
@@ -146,7 +153,9 @@ func (s SummarizeCommand) Handler(event *events.ApplicationCommandInteractionCre
 		}
 		return
 	}
-	database.UpdateSummaryInvocation(invID, rawResponse, "success")
+	if saveErr := database.UpdateSummaryInvocation(invID, rawResponse, "success", nil); saveErr != nil {
+		slog.Error("Failed to record the summary success", slog.String("invocation", invID), slog.Any("err", saveErr))
+	}
 
 	embed := discord.Embed{
 		Title: fmt.Sprintf("Summary of the past %s", sub.Options["unit"].String()),
@@ -262,6 +271,10 @@ func GetSummary(messages []util.SummaryBody) (out util.SummaryResponse, rawRespo
 	rawResponse = resp.Choices[0].Message.Content
 	slog.Debug("Raw response for summarize", slog.String("rawResponse", rawResponse))
 	if err = json.Unmarshal([]byte(rawResponse), &out); err != nil {
+		// rawResponse is returned alongside this, so the stored invocation keeps
+		// what the model actually said. Named so that reading the error alone
+		// tells you to go and look at it.
+		err = fmt.Errorf("the model did not return the requested JSON (see raw_response): %w", err)
 		return
 	}
 

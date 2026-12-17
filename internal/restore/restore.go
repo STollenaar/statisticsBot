@@ -28,7 +28,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/klauspost/compress/zstd"
-	_ "github.com/marcboeker/go-duckdb/v2"
+	_ "github.com/duckdb/duckdb-go/v2"
 )
 
 // DatabaseFile is the name the bot opens inside DUCKDB_PATH.

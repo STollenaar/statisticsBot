@@ -21,6 +21,13 @@ const (
 	trackerTTL = 15 * time.Minute
 
 	plotExpiredMessage = "This chart form has expired, please run `/plot` again"
+
+	// plotErrorColor is the accent on the containers the form reports problems
+	// in. Red, and the only visual cue that a block is an error rather than
+	// part of the form.
+	plotErrorColor = 0xff3300
+
+	plotTitleText = "# Create a Chart\n Select the chart type, users to include, and provide a date range."
 )
 
 var (
@@ -170,14 +177,7 @@ func (p PlotCommand) interactionHandler(event *events.ApplicationCommandInteract
 	}
 	storeTracker(chartTracker.InteractionID, chartTracker)
 
-	title := discord.TextDisplayComponent{
-		Content: "# Create a Chart\n Select the chart type, users to include, and provide a date range.",
-	}
-	components := []discord.LayoutComponent{
-		title,
-		util.GetSeparator(),
-	}
-	components = append(components, chartTracker.BuildComponents(make(map[string][]discord.LayoutComponent))...)
+	components := formComponents(chartTracker, nil)
 
 	err := event.CreateMessage(discord.MessageCreate{
 		Flags: discord.MessageFlagEphemeral | discord.MessageFlagIsComponentsV2,
@@ -277,21 +277,26 @@ func (p PlotCommand) ComponentHandler(event *events.ComponentInteractionCreate) 
 		p.displayPlotSelection(event.GenericEvent, event.Token(), chartTracker, make(map[string][]discord.LayoutComponent))
 	} else if !chartTracker.CanGenerate() {
 		event.DeferUpdateMessage()
-		e := "Not all required options have been selected"
-		_, err := event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), discord.MessageUpdate{
-			Content: &e,
-		})
-		if err != nil {
-			slog.Error("Error editing the response:", slog.Any("err", err))
-		}
+		// Redrawn with the complaint above it rather than replaced by it, so
+		// the selections already made survive and the missing one can be filled
+		// in.
+		p.displayPlotSelection(event.GenericEvent, event.Token(), chartTracker,
+			map[string][]discord.LayoutComponent{
+				"main": errorBlock("Not all required options have been selected"),
+			})
 	} else {
 		event.DeferUpdateMessage()
 		chart, err := chartTracker.GenerateChart(event.Client())
 		if err != nil {
 			slog.Error("plot error", slog.Any("err", err))
-			e := "Error happened while processing selection"
+			// The form is rebuilt here instead of calling displayPlotSelection,
+			// which would run GenerateChart a second time: the selections still
+			// satisfy CanGenerate, so it would repeat the work that just failed.
+			components := formComponents(chartTracker, map[string][]discord.LayoutComponent{
+				"main": errorBlock("Error happened while processing selection"),
+			})
 			_, err = event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), discord.MessageUpdate{
-				Content: &e,
+				Components: &components,
 			})
 			if err != nil {
 				slog.Error("Error editing the response:", slog.Any("err", err))
@@ -322,29 +327,63 @@ func extractModalSubmitData(components []discord.LayoutComponent) map[string]str
 	return formData
 }
 
-func (p PlotCommand) displayPlotSelection(event *events.GenericEvent, token string, chartTracker *charts.ChartTracker, errors map[string][]discord.LayoutComponent) {
-	var files []*discord.File
-	title := discord.TextDisplayComponent{
-		Content: "# Create a Chart\n Select the chart type, users to include, and provide a date range.",
+// errorBlock renders messages as a red container, to be handed to
+// displayPlotSelection or formComponents under the "main" key.
+//
+// Errors have to be components. The form is created with
+// MessageFlagIsComponentsV2 and that flag sticks to the message, so Discord
+// rejects any later edit that sets content at all:
+//
+//	50035: Invalid Form Body
+//	content -> MESSAGE_CANNOT_USE_LEGACY_FIELDS_WITH_COMPONENTS_V2
+//
+// Two branches of ComponentHandler used to report failures by editing content,
+// which meant neither error ever reached the user — the edit was refused and
+// the form sat there looking like nothing had happened.
+func errorBlock(messages ...string) []discord.LayoutComponent {
+	container := discord.ContainerComponent{AccentColor: plotErrorColor}
+	for _, message := range messages {
+		container.Components = append(container.Components,
+			discord.TextDisplayComponent{Content: message})
 	}
+	return []discord.LayoutComponent{container}
+}
 
-	components := append(errors["main"],
-		title,
+// formComponents assembles the whole form: any error blocks first, then the
+// heading and the selection menus.
+func formComponents(chartTracker *charts.ChartTracker, errors map[string][]discord.LayoutComponent) []discord.LayoutComponent {
+	// Built into a fresh slice rather than appending onto errors["main"], which
+	// would write through into the caller's map when that slice has spare
+	// capacity.
+	components := make([]discord.LayoutComponent, 0, len(errors["main"])+2)
+	components = append(components, errors["main"]...)
+	components = append(components,
+		discord.TextDisplayComponent{Content: plotTitleText},
 		util.GetSeparator(),
 	)
+	return append(components, chartTracker.BuildComponents(errors)...)
+}
+
+func (p PlotCommand) displayPlotSelection(event *events.GenericEvent, token string, chartTracker *charts.ChartTracker, errors map[string][]discord.LayoutComponent) {
+	var files []*discord.File
+	var components []discord.LayoutComponent
+
 	if chartTracker.CanGenerate() {
 		chart, err := chartTracker.GenerateChart(event.Client())
 		if err != nil {
 			slog.Error("plot error", slog.Any("err", err))
-			components = append(components, discord.TextDisplayComponent{
-				Content: "Error happened while processing selection",
-			})
+			components = formComponents(chartTracker, withError(errors,
+				"Error happened while processing selection"))
 		} else {
 			files = append(files, chart)
+			// The heading carries the chart as its thumbnail, so this one case
+			// does not use formComponents: the title is inside a section rather
+			// than standing on its own, and any error blocks are dropped
+			// because the thing they were complaining about just worked.
 			components = []discord.LayoutComponent{
 				discord.SectionComponent{
 					Components: []discord.SectionSubComponent{
-						title,
+						discord.TextDisplayComponent{Content: plotTitleText},
 					},
 					Accessory: discord.ThumbnailComponent{
 						Media: discord.UnfurledMediaItem{
@@ -354,10 +393,11 @@ func (p PlotCommand) displayPlotSelection(event *events.GenericEvent, token stri
 				},
 				util.GetSeparator(),
 			}
+			components = append(components, chartTracker.BuildComponents(errors)...)
 		}
+	} else {
+		components = formComponents(chartTracker, errors)
 	}
-
-	components = append(components, chartTracker.BuildComponents(errors)...)
 
 	_, err := event.Client().Rest.UpdateInteractionResponse(event.Client().ApplicationID, token, discord.MessageUpdate{
 		Components:  &components,
@@ -374,4 +414,15 @@ func toString(in []snowflake.ID) (out []string) {
 		out = append(out, i.String())
 	}
 	return
+}
+
+// withError returns errors with one more message added to its "main" block,
+// without mutating the map the caller passed in.
+func withError(errors map[string][]discord.LayoutComponent, message string) map[string][]discord.LayoutComponent {
+	merged := make(map[string][]discord.LayoutComponent, len(errors)+1)
+	for key, blocks := range errors {
+		merged[key] = blocks
+	}
+	merged["main"] = append(append([]discord.LayoutComponent{}, errors["main"]...), errorBlock(message)...)
+	return merged
 }

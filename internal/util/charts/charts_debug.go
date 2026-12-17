@@ -1,9 +1,7 @@
 package charts
 
 import (
-	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/stollenaar/statisticsbot/internal/database"
@@ -90,23 +88,6 @@ func (c *ChartTracker) getDebugData() (data []*ChartData, err error) {
 		data = topData
 	} else {
 		data = allData
-	}
-
-	if c.Metric.Category == "reaction" {
-		for _, d := range data {
-			if grouped := strings.Split(c.GroupBy.ToString(), "_"); len(grouped) > 1 {
-				if grouped[0] == "reaction" {
-					if _, ok := database.CustomEmojiCache[d.Yaxes]; ok {
-						d.Yaxes = fmt.Sprintf(":%s:", d.Yaxes)
-					}
-				}
-				if grouped[1] == "reaction" {
-					if _, ok := database.CustomEmojiCache[d.Xaxes]; ok {
-						d.Xaxes = fmt.Sprintf(":%s:", d.Xaxes)
-					}
-				}
-			}
-		}
 	}
 
 	return

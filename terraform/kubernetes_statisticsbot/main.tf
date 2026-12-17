@@ -123,9 +123,26 @@ resource "kubernetes_deployment" "statisticsbot" {
             value = "/statisticsbot/encryption_public"
           }
 
+          # 0.0.0.0 rather than localhost: the ClusterIP service has to be able
+          # to reach it. TLS stays on (the default for a non-local address); the
+          # certificate lives beside the database on the PVC, so the fingerprint
+          # clients pin survives restarts, and it is logged at startup.
+          env {
+            name  = "QUACK_LISTEN"
+            value = "quack:0.0.0.0:9494"
+          }
+          env {
+            name  = "AWS_QUACK_TOKEN"
+            value = "/statisticsbot/quack_token"
+          }
+
           port {
             container_port = 8080
             name           = "router"
+          }
+          port {
+            container_port = 9494
+            name           = "quack"
           }
           volume_mount {
             name       = data.terraform_remote_state.kubernetes.outputs.persistent_volume_claim.metadata.0.name

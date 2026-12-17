@@ -1,10 +1,8 @@
 package charts
 
 import (
-	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
@@ -24,6 +22,12 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 			slog.Debug("getData total execution time", slog.Duration("duration", duration))
 		}
 	}()
+
+	// The embedding metrics are not a GROUP BY: they compare aggregates against
+	// each other or project individual vectors, so they build their rows in Go.
+	if c.Metric.Category == "semantic" {
+		return c.semanticData(client)
+	}
 
 	start, end, err := c.getDateRange()
 	if err != nil {
@@ -111,6 +115,32 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 			}
 		case c.GroupBy.Metric == "date":
 			xLabel = xaxes
+		case c.GroupBy.Metric == "reaction" && !c.GroupBy.MultiAxes:
+			// The emoji name is its own label. A custom emoji is swapped for its
+			// image at render time; see emojiAxisLabelJS.
+			xLabel = xaxes
+		case c.GroupBy.Category == "mood" && !c.GroupBy.MultiAxes:
+			// go_emotions labels are already words ("joy", "annoyance").
+			xLabel = xaxes
+		case c.GroupBy.Category == "mood" && c.GroupBy.Metric == "user":
+			if name, found := usernames[xaxes]; found {
+				xLabel = name
+			} else {
+				xLabel = xaxes
+			}
+			yLabel = yaxes
+		case c.GroupBy.Category == "mood" && c.GroupBy.Metric == "channel":
+			if name, found := channels[xaxes]; found {
+				xLabel = name
+			} else {
+				xLabel = xaxes
+			}
+			yLabel = yaxes
+		case c.GroupBy.Category == "mood":
+			// The hour and date groupings: both axes are already readable, and
+			// the hour sits on the y axis as a two-digit string that sorts
+			// correctly as text.
+			xLabel, yLabel = xaxes, yaxes
 		case c.GroupBy.Category == "channel" && c.GroupBy.Metric == "user" && c.GroupBy.MultiAxes:
 			if name, found := usernames[xaxes]; found {
 				xLabel = name
@@ -178,23 +208,6 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 		data = topData
 	} else {
 		data = allData
-	}
-
-	if c.Metric.Category == "reaction" {
-		for _, d := range data {
-			if grouped := strings.Split(c.GroupBy.ToString(), "_"); len(grouped) > 1 {
-				if grouped[0] == "reaction" {
-					if _, ok := database.CustomEmojiCache[d.Yaxes]; ok {
-						d.Yaxes = fmt.Sprintf(":%s:", d.Yaxes)
-					}
-				}
-				if grouped[1] == "reaction" {
-					if _, ok := database.CustomEmojiCache[d.Xaxes]; ok {
-						d.Xaxes = fmt.Sprintf(":%s:", d.Xaxes)
-					}
-				}
-			}
-		}
 	}
 
 	return

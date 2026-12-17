@@ -1,0 +1,602 @@
+package charts
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-echarts/snapshot-chromedp/render"
+	"github.com/stollenaar/statisticsbot/internal/database"
+	"github.com/stollenaar/statisticsbot/internal/embeddings"
+)
+
+// These tests need a writable DUCKDB_PATH, because importing the database
+// package opens and migrates a database in its init.
+//
+// Give each package its own DUCKDB_PATH. `go test ./...` with one shared value
+// fails: DuckDB allows a single writer, and the test binaries run in parallel.
+//
+//	DUCKDB_PATH=$(mktemp -d) go test ./internal/backup/
+//	DUCKDB_PATH=$(mktemp -d) go test ./internal/util/charts/
+//
+// The screenshot tests also
+// need a browser and skip without one; headless Chrome is present in the
+// deployment image, so running them there exercises the real renderer:
+//
+//	go test -c -o /tmp/charts.test ./internal/util/charts/
+//	docker run --rm -v /tmp/charts.test:/charts.test:ro -e DUCKDB_PATH=/tmp \
+//	  --entrypoint /charts.test chromedp/headless-shell:<tag> -test.v
+
+const testGuild = "497544520695808000"
+
+// seed writes a small corpus: three users across two channels, every message
+// carrying a mood and an embedding whose direction depends on the channel, so
+// similarity and clustering have something real to find.
+func seed(t *testing.T) {
+	t.Helper()
+	emotions := []string{"joy", "annoyance", "curiosity", "gratitude"}
+	reactions := []string{"pepega", "dab", "\U0001F3AE"}
+	channels := []string{"111", "222"}
+	users := []string{"u1", "u2", "u3"}
+	rng := rand.New(rand.NewPCG(7, 8))
+	model := embeddings.ModelName()
+
+	for i := range 120 {
+		id := fmt.Sprintf("m%d", i)
+		channel, user := channels[i%len(channels)], users[i%len(users)]
+		date := time.Now().AddDate(0, 0, -(i % 25))
+
+		exec(t, `INSERT INTO messages (id, guild_id, channel_id, author_id, content, date, version)
+			VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING`,
+			id, testGuild, channel, user, fmt.Sprintf("message %d about topic %s", i, channel), date)
+		exec(t, `INSERT INTO reactions (id, guild_id, channel_id, author_id, reaction, date)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			id, testGuild, channel, user, reactions[i%len(reactions)], date)
+
+		if err := database.SaveMessageMood(id, "test-mood", emotions[i%len(emotions)],
+			float32(0.5+rng.Float64()*0.4), []float32{0.1, 0.2}); err != nil {
+			t.Fatalf("seeding mood: %v", err)
+		}
+
+		// Two separated directions in 8-d space, one per channel, plus noise.
+		vec := make([]float32, 8)
+		for d := range vec {
+			vec[d] = float32(rng.NormFloat64() * 0.1)
+		}
+		if channel == "111" {
+			vec[0] += 1
+		} else {
+			vec[4] += 1
+		}
+		if err := database.SaveMessageEmbedding(id, model, vec); err != nil {
+			t.Fatalf("seeding embedding: %v", err)
+		}
+	}
+}
+
+func exec(t *testing.T, query string, params ...any) {
+	t.Helper()
+	rows, err := database.QueryDuckDB(query, params)
+	if err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	rows.Close()
+}
+
+// Every grouping must produce SQL DuckDB accepts and labels that are not blank.
+// A typo would otherwise only surface when somebody picked that option in
+// Discord.
+func TestQueriesExecute(t *testing.T) {
+	seed(t)
+	cases := []struct {
+		name    string
+		metric  MetricType
+		groupBy MetricType
+	}{
+		{"mood by emotion", MetricType{"mood", "count", false}, MetricType{"mood", "label", false}},
+		{"mood intensity", MetricType{"mood", "intensity", false}, MetricType{"mood", "label", false}},
+		{"mood by user", MetricType{"mood", "count", false}, MetricType{"mood", "user", true}},
+		{"mood by channel", MetricType{"mood", "count", false}, MetricType{"mood", "channel", true}},
+		{"mood by hour", MetricType{"mood", "count", false}, MetricType{"mood", "hour", true}},
+		{"mood by date", MetricType{"mood", "count", false}, MetricType{"mood", "date", true}},
+		{"reaction by emoji", MetricType{"reaction", "count", false}, MetricType{"single", "reaction", false}},
+		{"message by user", MetricType{"message", "count", false}, MetricType{"single", "user", false}},
+		{"message by month", MetricType{"message", "count", false}, MetricType{"single", "month", false}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ChartTracker{GuildID: testGuild, Metric: tc.metric, GroupBy: tc.groupBy, DateRange: "30d"}
+			data, err := c.getDebugData()
+			if err != nil {
+				t.Fatalf("query failed: %v", err)
+			}
+			if len(data) == 0 {
+				t.Fatal("no rows returned from seeded data")
+			}
+			if data[0].XLabel == "" {
+				t.Error("first row has no display label, so the axis would be blank")
+			}
+			for _, d := range data {
+				// A doubled %% in a select expression reaches DuckDB as an
+				// escaped percent, collapsing every row into one bucket named
+				// after the format string.
+				if strings.Contains(d.Xaxes, "%") || strings.Contains(d.Yaxes, "%") {
+					t.Fatalf("label looks like an unformatted template: %q / %q", d.Xaxes, d.Yaxes)
+				}
+			}
+		})
+	}
+}
+
+func TestSemanticData(t *testing.T) {
+	seed(t)
+	t.Run("user similarity", func(t *testing.T) {
+		data := semanticRows(t, "similarity", MetricType{"semantic", "user", true})
+		var diagonals int
+		for _, d := range data {
+			if d.Xaxes == d.Yaxes {
+				diagonals++
+				// A centroid is identical to itself by construction.
+				if math.Abs(d.Value-100) > 0.01 {
+					t.Errorf("self-similarity of %s was %.2f, want 100", d.Xaxes, d.Value)
+				}
+			}
+		}
+		if diagonals != 3 {
+			t.Errorf("got %d diagonal cells, want 3 users", diagonals)
+		}
+	})
+
+	t.Run("topic scatter", func(t *testing.T) {
+		data := semanticRows(t, "cluster", MetricType{"semantic", "message", true})
+		byChannel := map[string][]float64{}
+		for _, d := range data {
+			if d.Point == nil {
+				t.Fatal("scatter row has no projected point")
+			}
+			byChannel[d.Xaxes] = append(byChannel[d.Xaxes], d.Point.X)
+		}
+		if len(byChannel) != 2 {
+			t.Fatalf("expected points from 2 channels, got %d", len(byChannel))
+		}
+		// The channels are separated in the source space, so the leading
+		// component has to separate them too.
+		if a, b := avg(byChannel["111"]), avg(byChannel["222"]); math.Abs(a-b) < 0.5 {
+			t.Errorf("projection did not separate the channels: %.3f vs %.3f", a, b)
+		}
+	})
+
+	t.Run("topic drift", func(t *testing.T) {
+		names := map[string]bool{}
+		for _, d := range semanticRows(t, "cluster", MetricType{"semantic", "date", true}) {
+			if d.YLabel == "" {
+				t.Error("cluster with an empty name")
+			}
+			names[d.YLabel] = true
+		}
+		if len(names) < 2 {
+			t.Errorf("expected several topics, got %d", len(names))
+		}
+	})
+
+	t.Run("novelty", func(t *testing.T) {
+		for _, d := range semanticRows(t, "novelty", MetricType{"single", "date", false}) {
+			// Cosine distance is in [0,2], scaled here by 100.
+			if d.Value < 0 || d.Value > 200 {
+				t.Errorf("novelty %.3f outside the cosine-distance range", d.Value)
+			}
+		}
+	})
+}
+
+func semanticRows(t *testing.T, metric string, groupBy MetricType) []*ChartData {
+	t.Helper()
+	c := &ChartTracker{
+		GuildID: testGuild, DateRange: "30d",
+		Metric:  MetricType{Category: "semantic", Metric: metric},
+		GroupBy: groupBy,
+	}
+	// A nil client is fine: nameLookup falls back to raw ids.
+	data, err := c.semanticData(nil)
+	if err != nil {
+		t.Fatalf("semanticData: %v", err)
+	}
+	if len(data) == 0 {
+		t.Fatal("no rows")
+	}
+	return data
+}
+
+func avg(xs []float64) float64 {
+	var s float64
+	for _, x := range xs {
+		s += x
+	}
+	return s / float64(len(xs))
+}
+
+// Each renderer must emit the series type it claims, with its data in it.
+func TestRenderersEmitSeries(t *testing.T) {
+	river := []*ChartData{
+		{XLabel: "2026-01", YLabel: "joy", Value: 5},
+		{XLabel: "2026-01", YLabel: "annoyance", Value: 2},
+		{XLabel: "2026-02", YLabel: "joy", Value: 9},
+		{XLabel: "2026-02", YLabel: "annoyance", Value: 1},
+	}
+	matrix := []*ChartData{
+		{Xaxes: "a", Yaxes: "a", XLabel: "alice", YLabel: "alice", Value: 100},
+		{Xaxes: "a", Yaxes: "b", XLabel: "alice", YLabel: "bob", Value: 80},
+		{Xaxes: "b", Yaxes: "a", XLabel: "bob", YLabel: "alice", Value: 80},
+		{Xaxes: "b", Yaxes: "b", XLabel: "bob", YLabel: "bob", Value: 100},
+	}
+	points := []*ChartData{
+		{XLabel: "general", Point: &Point{X: 1, Y: 2}},
+		{XLabel: "general", Point: &Point{X: 1.5, Y: 2.5}},
+		{XLabel: "offtopic", Point: &Point{X: -3, Y: -1}},
+	}
+
+	c := &ChartTracker{Metric: MetricType{Category: "mood", Metric: "count"}}
+	for _, tc := range []struct {
+		name  string
+		html  string
+		wants []string
+	}{
+		{"themeriver", content(t, c, ThemeRiverChart, river), []string{`"type":"themeRiver"`, `"joy"`, `"2026-02"`}},
+		{"radar", content(t, c, RadarChart, river), []string{`"type":"radar"`, `"indicator"`, `"joy"`}},
+		{"scatter", content(t, c, ScatterChart, points), []string{`"type":"scatter"`, `"general"`, `"offtopic"`}},
+		{"network", content(t, c, NetworkChart, matrix), []string{`"type":"graph"`, `"links"`, `"alice"`}},
+		{"heatmap", content(t, c, HeatmapChart, matrix), []string{`"type":"heatmap"`, `"alice"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, want := range tc.wants {
+				if !strings.Contains(tc.html, want) {
+					t.Errorf("rendered option missing %s", want)
+				}
+			}
+		})
+	}
+
+	// opts.ThemeRiverData tags Value omitempty, so a zero would serialize to a
+	// point with no value at all; those rows are dropped instead.
+	withZero := append(river, &ChartData{XLabel: "2026-03", YLabel: "joy", Value: 0})
+	if n := len(genThemeRiver(withZero)); n != 4 {
+		t.Errorf("genThemeRiver kept %d of 5 rows, want 4 with the zero dropped", n)
+	}
+
+	_, links := genNetwork(matrix)
+	for _, l := range links {
+		if l.Source == l.Target {
+			t.Errorf("self-edge on %v", l.Source)
+		}
+	}
+	if len(links) != 1 {
+		t.Errorf("got %d links for one distinct pair, want 1", len(links))
+	}
+}
+
+func content(t *testing.T, c *ChartTracker, kind ChartType, data []*ChartData) string {
+	t.Helper()
+	c.ChartType = kind
+	chart, err := c.renderer(data, "test")
+	if err != nil {
+		t.Fatalf("building %s: %v", kind, err)
+	}
+	return string(chart.RenderContent())
+}
+
+// A heatmap whose cells all hold the same value used to divide by a zero range,
+// and the resulting NaN broke the whole option: go-echarts cannot marshal it, so
+// ECharts received a malformed option and the snapshot came back blank with the
+// error visible only inside the browser.
+func TestHeatmapDegenerateData(t *testing.T) {
+	if got := normalizeLog(10, 10, 10); math.IsNaN(got) {
+		t.Error("normalizeLog returned NaN for a zero range")
+	}
+	c := &ChartTracker{Metric: MetricType{Category: "mood", Metric: "count"}}
+	uniform := []*ChartData{
+		{Xaxes: "u1", Yaxes: "joy", XLabel: "u1", YLabel: "joy", Value: 10},
+		{Xaxes: "u2", Yaxes: "joy", XLabel: "u2", YLabel: "joy", Value: 10},
+	}
+	if html := content(t, c, HeatmapChart, uniform); strings.Contains(html, "NaN") {
+		t.Error("heatmap option contains NaN")
+	}
+	// And an empty result set must not panic on element zero.
+	if _, _, _ = genHeatMap(nil); false {
+		t.Fatal("unreachable")
+	}
+	content(t, c, HeatmapChart, nil)
+}
+
+// PCA and k-means on data whose answer is known by construction.
+func TestVectorMath(t *testing.T) {
+	if got := cosine([]float32{1, 0}, []float32{1, 0}); math.Abs(got-1) > 1e-6 {
+		t.Errorf("cosine of a vector with itself = %v, want 1", got)
+	}
+	if got := cosine([]float32{1, 0}, []float32{0, 1}); math.Abs(got) > 1e-6 {
+		t.Errorf("cosine of orthogonal vectors = %v, want 0", got)
+	}
+	if got := cosine([]float32{1, 0}, []float32{1, 0, 0}); got != 0 {
+		t.Errorf("cosine of mismatched lengths = %v, want 0", got)
+	}
+
+	// Collinear points: the leading component must recover the line, so the
+	// projection has to preserve their ordering. Either sign is correct, since
+	// an eigenvector is only defined up to direction.
+	var line [][]float32
+	for i := range 20 {
+		line = append(line, []float32{float32(i), 0, 0})
+	}
+	pts := projectTo2D(line)
+	ascending, descending := true, true
+	for i := 1; i < len(pts); i++ {
+		if pts[i].X <= pts[i-1].X {
+			ascending = false
+		}
+		if pts[i].X >= pts[i-1].X {
+			descending = false
+		}
+	}
+	if !ascending && !descending {
+		t.Error("projection did not preserve the ordering of collinear points")
+	}
+
+	// Two tight, well-separated blobs must split exactly.
+	var blobs [][]float32
+	for range 15 {
+		blobs = append(blobs, []float32{0, 0})
+	}
+	for range 15 {
+		blobs = append(blobs, []float32{50, 50})
+	}
+	assignments, centroids := kmeans(blobs, 2)
+	if len(centroids) != 2 {
+		t.Fatalf("got %d centroids, want 2", len(centroids))
+	}
+	for i := 1; i < 15; i++ {
+		if assignments[i] != assignments[0] {
+			t.Fatal("split the first blob across clusters")
+		}
+	}
+	for i := 16; i < 30; i++ {
+		if assignments[i] != assignments[15] {
+			t.Fatal("split the second blob across clusters")
+		}
+	}
+	if assignments[0] == assignments[15] {
+		t.Fatal("merged two separated blobs into one cluster")
+	}
+}
+
+// magentaPNG is a solid #FF00FF square, a colour no ECharts palette uses, so
+// finding it in a screenshot proves an emoji image actually painted.
+func magentaPNG(t *testing.T) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := range 32 {
+		for x := range 32 {
+			img.Set(x, y, color.RGBA{R: 255, G: 0, B: 255, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func barWithEmoji(t *testing.T) []byte {
+	t.Helper()
+	database.CustomEmojiCache["pepega"] = magentaPNG(t)
+	t.Cleanup(func() { delete(database.CustomEmojiCache, "pepega") })
+
+	c := &ChartTracker{
+		ChartType: BarChart,
+		Metric:    MetricType{Category: "reaction", Metric: "count"},
+		GroupBy:   MetricType{Category: "single", Metric: "reaction"},
+	}
+	return c.generateBarChart([]*ChartData{
+		{Xaxes: "pepega", XLabel: "pepega", Value: 42},
+		{Xaxes: "alice", XLabel: "alice", Value: 17},
+	}, "test").RenderContent()
+}
+
+func TestEmojiOptionIsWellFormed(t *testing.T) {
+	html := string(barWithEmoji(t))
+
+	if !strings.Contains(html, "data:image/png;base64,iVBORw0KGgo") {
+		t.Error("data URI missing, or the image type was sniffed wrong")
+	}
+	for _, want := range []string{"rich:r", `"e0"`, `{'+m[v]+'|}`, "new Image()"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("generated JS missing %q", want)
+		}
+	}
+	// A leftover marker or placeholder means the JS was emitted as a quoted
+	// string rather than as code, and the axis would render with no labels.
+	if strings.Contains(html, "__f__") {
+		t.Error("raw-JS markers survived rendering")
+	}
+	if strings.Contains(html, "%MY_ECHARTS%") {
+		t.Error("instance placeholder was not substituted")
+	}
+
+	// A chart with no custom emoji must not carry injected JavaScript.
+	c := &ChartTracker{ChartType: BarChart, Metric: MetricType{Category: "message", Metric: "count"}}
+	plain := string(c.generateBarChart([]*ChartData{{XLabel: "bob", Value: 1}}, "t").RenderContent())
+	if strings.Contains(plain, "setOption({xAxis") {
+		t.Error("injected emoji JS into a chart with no custom emoji")
+	}
+}
+
+// browserTimeout bounds a screenshot attempt.
+//
+// The skips below rely on MakeChartSnapshot returning an error when no browser
+// is usable, which it does for a missing binary. A browser that starts and then
+// never reports the page ready instead leaves chromedp waiting — a broken snap
+// install on the author's workstation does exactly that — and the test hung for
+// the whole package timeout rather than skipping.
+const browserTimeout = 90 * time.Second
+
+// snapshot runs a screenshot attempt, skipping the test when no browser can
+// produce one. Called from the test goroutine, so t.Skipf is legal here; the
+// attempt itself runs alongside and is abandoned if it overruns.
+func snapshot(t *testing.T, attempt func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- attempt() }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Skipf("no usable browser for snapshot: %v", err)
+		}
+	case <-time.After(browserTimeout):
+		t.Skipf("no screenshot within %s; treating the browser as unusable", browserTimeout)
+	}
+}
+
+// colouredPixels counts strongly saturated pixels. ECharts draws series in
+// saturated palette colours while titles and axis text are near-grey, so this
+// separates "drew the data" from "drew only the chrome".
+func colouredPixels(t *testing.T, path string) (coloured, w, h int) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			hi, lo := max(max(r, g), bl), min(min(r, g), bl)
+			if hi > 0x4000 && hi-lo > 0x3000 {
+				coloured++
+			}
+		}
+	}
+	return coloured, b.Dx(), b.Dy()
+}
+
+// The screenshot is taken by evaluating getDataURL() as soon as the chart div is
+// visible, which races zrender's asynchronous image loading. This asserts the
+// image wins that race.
+func TestEmojiActuallyPaints(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "chart.png")
+	html := barWithEmoji(t)
+	snapshot(t, func() error { return render.MakeChartSnapshot(html, out) })
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	var magenta int
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if a > 0x8000 && r > 0xf000 && g < 0x1000 && bl > 0xf000 {
+				magenta++
+			}
+		}
+	}
+	t.Logf("screenshot %dx%d, magenta pixels: %d", b.Dx(), b.Dy(), magenta)
+	if magenta == 0 {
+		t.Error("emoji image did not paint into the screenshot")
+	}
+}
+
+// Rendering a valid option is not the same as the renderer agreeing to lay it
+// out: a series it cannot draw yields a blank canvas and no error anywhere.
+func TestChartsRenderToImage(t *testing.T) {
+	seed(t)
+	dir := t.TempDir()
+
+	cases := []struct {
+		name    string
+		chart   ChartType
+		metric  MetricType
+		groupBy MetricType
+	}{
+		{"mood_river", ThemeRiverChart, MetricType{"mood", "count", false}, MetricType{"mood", "date", true}},
+		{"mood_radar", RadarChart, MetricType{"mood", "count", false}, MetricType{"mood", "user", true}},
+		{"mood_heatmap", HeatmapChart, MetricType{"mood", "count", false}, MetricType{"mood", "user", true}},
+		{"mood_bar", BarChart, MetricType{"mood", "count", false}, MetricType{"mood", "label", false}},
+		{"emoji_bar", BarChart, MetricType{"reaction", "count", false}, MetricType{"single", "reaction", false}},
+		{"topic_scatter", ScatterChart, MetricType{"semantic", "cluster", false}, MetricType{"semantic", "message", true}},
+		{"topic_river", ThemeRiverChart, MetricType{"semantic", "cluster", false}, MetricType{"semantic", "date", true}},
+		{"user_network", NetworkChart, MetricType{"semantic", "similarity", false}, MetricType{"semantic", "user", true}},
+		{"user_similarity", HeatmapChart, MetricType{"semantic", "similarity", false}, MetricType{"semantic", "user", true}},
+		{"novelty_line", LineChart, MetricType{"semantic", "novelty", false}, MetricType{"single", "date", false}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ChartTracker{
+				GuildID: testGuild, ChartType: tc.chart,
+				Metric: tc.metric, GroupBy: tc.groupBy, DateRange: "30d",
+			}
+			var data []*ChartData
+			var err error
+			if tc.metric.Category == "semantic" {
+				data, err = c.semanticData(nil)
+			} else {
+				data, err = c.getDebugData()
+			}
+			if err != nil {
+				t.Fatalf("building data: %v", err)
+			}
+
+			out := filepath.Join(dir, tc.name+".png")
+			snapshot(t, func() error { return c.renderTo(data, tc.name, out) })
+			coloured, w, h := colouredPixels(t, out)
+			t.Logf("%dx%d, %d coloured pixels", w, h, coloured)
+			// A chart that laid out nothing still carries its grey title;
+			// anything with a drawn series clears this easily.
+			if coloured < 500 {
+				t.Errorf("only %d coloured pixels: the series probably did not draw", coloured)
+			}
+		})
+	}
+}
+
+// Unicode emoji on an axis need a colour emoji font in the image; without one
+// the glyphs are tofu boxes, which are grey. Values are zero so no bars are
+// drawn and the only thing that can be coloured is the glyphs.
+func TestUnicodeEmojiRender(t *testing.T) {
+	c := &ChartTracker{
+		ChartType: BarChart,
+		Metric:    MetricType{Category: "reaction", Metric: "count"},
+		GroupBy:   MetricType{Category: "single", Metric: "reaction"},
+	}
+	data := []*ChartData{
+		{Xaxes: "\U0001F3AE", XLabel: "\U0001F3AE", Value: 0},
+		{Xaxes: "\U0001F595", XLabel: "\U0001F595", Value: 0},
+		{Xaxes: "\U0001F9DB", XLabel: "\U0001F9DB", Value: 0},
+	}
+	out := filepath.Join(t.TempDir(), "emoji.png")
+	snapshot(t, func() error { return c.renderTo(data, "unicode emoji", out) })
+	coloured, _, _ := colouredPixels(t, out)
+	t.Logf("coloured pixels (no bars drawn, so emoji only): %d", coloured)
+	if coloured == 0 {
+		t.Error("unicode emoji did not render in colour: is fonts-noto-color-emoji installed?")
+	}
+}

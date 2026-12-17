@@ -85,6 +85,30 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 							Value:   "heatmap",
 							Default: c.ChartType == HeatmapChart,
 						},
+						{
+							Label:       "River",
+							Value:       "themeriver",
+							Description: "How a mix shifted over time",
+							Default:     c.ChartType == ThemeRiverChart,
+						},
+						{
+							Label:       "Radar",
+							Value:       "radar",
+							Description: "Compare a few subjects on shared axes",
+							Default:     c.ChartType == RadarChart,
+						},
+						{
+							Label:       "Scatter",
+							Value:       "scatter",
+							Description: "Messages placed by what they are about",
+							Default:     c.ChartType == ScatterChart,
+						},
+						{
+							Label:       "Network",
+							Value:       "network",
+							Description: "Who resembles whom, as a web",
+							Default:     c.ChartType == NetworkChart,
+						},
 					},
 				},
 			},
@@ -124,6 +148,36 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 							Value:       "interaction;count",
 							Description: "How many times a bot has been interacted with",
 							Default:     c.Metric == MetricType{Category: "interaction", Metric: "count"},
+						},
+						{
+							Label:       "Mood Count",
+							Value:       "mood;count",
+							Description: "How often each emotion won a message",
+							Default:     c.Metric == MetricType{Category: "mood", Metric: "count"},
+						},
+						{
+							Label:       "Mood Intensity",
+							Value:       "mood;intensity",
+							Description: "How clear-cut the emotion readings were",
+							Default:     c.Metric == MetricType{Category: "mood", Metric: "intensity"},
+						},
+						{
+							Label:       "Semantic Similarity",
+							Value:       "semantic;similarity",
+							Description: "Who or what talks most alike",
+							Default:     c.Metric == MetricType{Category: "semantic", Metric: "similarity"},
+						},
+						{
+							Label:       "Topic Clusters",
+							Value:       "semantic;cluster",
+							Description: "What the server talks about, grouped",
+							Default:     c.Metric == MetricType{Category: "semantic", Metric: "cluster"},
+						},
+						{
+							Label:       "Semantic Novelty",
+							Value:       "semantic;novelty",
+							Description: "How unusual each day's subject matter was",
+							Default:     c.Metric == MetricType{Category: "semantic", Metric: "novelty"},
 						},
 						// {Label: "Mentions Received", Value: "mentions", Description: "Times the user was mentioned"},
 						// {Label: "Reactions Received", Value: "reactions", Description: "Reactions per user (if available)"},
@@ -275,6 +329,14 @@ func (c *ChartTracker) getGroupBy() *discord.ActionRowComponent {
 		options = c.getSingleGroupBy()
 	case SunburstChart:
 		fallthrough
+	case ThemeRiverChart:
+		fallthrough
+	case RadarChart:
+		fallthrough
+	case ScatterChart:
+		fallthrough
+	case NetworkChart:
+		fallthrough
 	case HeatmapChart:
 		options = c.getMultiGroupBy()
 		if !isOption(c.GroupBy, options) {
@@ -313,10 +375,33 @@ func (c *ChartTracker) getSingleGroupBy() []discord.StringSelectMenuOption {
 				Default:     c.GroupBy == MetricType{Category: "interaction", Metric: "bot"},
 			},
 		}
+	case "mood":
+		return []discord.StringSelectMenuOption{
+			{
+				Label:       "Emotion",
+				Value:       "mood;label",
+				Description: "Group results by emotion",
+				Default:     c.GroupBy == MetricType{Category: "mood", Metric: "label"},
+			},
+		}
+	case "semantic":
+		// Novelty is a single series over time; the other semantic metrics need
+		// two groupings and live in getMultiGroupBy.
+		if c.Metric.Metric != "novelty" {
+			return []discord.StringSelectMenuOption{}
+		}
+		return []discord.StringSelectMenuOption{
+			{
+				Label:       "Date",
+				Value:       "single;date",
+				Description: "Group results by individual day",
+				Default:     c.GroupBy == MetricType{Category: "single", Metric: "date"},
+			},
+		}
 	case "message":
 		fallthrough
 	case "reaction":
-		return []discord.StringSelectMenuOption{
+		options := []discord.StringSelectMenuOption{
 			{
 				Label:       "User",
 				Value:       "single;user",
@@ -336,12 +421,41 @@ func (c *ChartTracker) getSingleGroupBy() []discord.StringSelectMenuOption {
 				Default:     c.GroupBy == MetricType{Category: "single", Metric: "channel"},
 			},
 		}
+		if c.Metric.Category == "reaction" {
+			options = append(options, discord.StringSelectMenuOption{
+				Label:       "Emoji",
+				Value:       "single;reaction",
+				Description: "Group results by the emoji itself",
+				Default:     c.GroupBy == MetricType{Category: "single", Metric: "reaction"},
+			})
+		}
+		return options
 	default:
 		return []discord.StringSelectMenuOption{}
 	}
 }
 
 func (c *ChartTracker) getMultiGroupBy() []discord.StringSelectMenuOption {
+	// Three of the chart types only mean anything for one metric: a scatter is
+	// the semantic projection, a network is the similarity matrix, and a river
+	// needs a grouping with time on one axis. Offering no grouping leaves
+	// CanGenerate false, so the form refuses to submit — better than rendering
+	// an empty canvas and calling it a chart.
+	switch c.ChartType {
+	case ScatterChart:
+		if c.Metric != (MetricType{Category: "semantic", Metric: "cluster"}) {
+			return nil
+		}
+	case NetworkChart:
+		if c.Metric != (MetricType{Category: "semantic", Metric: "similarity"}) {
+			return nil
+		}
+	case ThemeRiverChart:
+		if c.Metric.Category != "mood" && c.Metric.Category != "semantic" {
+			return nil
+		}
+	}
+
 	switch c.Metric.Category {
 	case "message":
 		c.GroupBy = MetricType{Category: "channel", Metric: "user", MultiAxes: true}
@@ -378,6 +492,79 @@ func (c *ChartTracker) getMultiGroupBy() []discord.StringSelectMenuOption {
 				Default:     true,
 			},
 		}
+	case "mood":
+		return c.moodGroupBy()
+	case "semantic":
+		return c.semanticGroupBy()
+	default:
+		return []discord.StringSelectMenuOption{}
+	}
+}
+
+// moodGroupBy offers the second grouping for the emotion metrics, narrowed to
+// what the chosen chart can actually draw: a river has to have time on its one
+// axis, and a radar compares subjects rather than plotting a sequence.
+func (c *ChartTracker) moodGroupBy() []discord.StringSelectMenuOption {
+	option := func(label, value, description string, group MetricType) discord.StringSelectMenuOption {
+		return discord.StringSelectMenuOption{
+			Label:       label,
+			Value:       value,
+			Description: description,
+			Default:     c.GroupBy == group,
+		}
+	}
+	byDate := option("Emotion & Date", "mood;date;true", "How the mix of emotions shifted",
+		MetricType{Category: "mood", Metric: "date", MultiAxes: true})
+	byUser := option("Emotion & User", "mood;user;true", "Which emotions belong to whom",
+		MetricType{Category: "mood", Metric: "user", MultiAxes: true})
+	byChannel := option("Emotion & Channel", "mood;channel;true", "Which channels carry which mood",
+		MetricType{Category: "mood", Metric: "channel", MultiAxes: true})
+	byHour := option("Emotion & Hour", "mood;hour;true", "Which hour of the day carries which mood",
+		MetricType{Category: "mood", Metric: "hour", MultiAxes: true})
+
+	switch c.ChartType {
+	case ThemeRiverChart:
+		return []discord.StringSelectMenuOption{byDate}
+	case RadarChart:
+		return []discord.StringSelectMenuOption{byUser, byChannel}
+	default:
+		return []discord.StringSelectMenuOption{byUser, byChannel, byHour, byDate}
+	}
+}
+
+// semanticGroupBy offers the second grouping for the embedding metrics. Unlike
+// the others these are constrained by the metric as much as by the chart: a
+// similarity matrix is always between subjects, and a projection is always of
+// individual messages.
+func (c *ChartTracker) semanticGroupBy() []discord.StringSelectMenuOption {
+	option := func(label, value, description string, group MetricType) discord.StringSelectMenuOption {
+		return discord.StringSelectMenuOption{
+			Label:       label,
+			Value:       value,
+			Description: description,
+			Default:     c.GroupBy == group,
+		}
+	}
+
+	switch c.Metric.Metric {
+	case "similarity":
+		return []discord.StringSelectMenuOption{
+			option("Between Users", "semantic;user;true", "How alike each pair of people talks",
+				MetricType{Category: "semantic", Metric: "user", MultiAxes: true}),
+			option("Between Channels", "semantic;channel;true", "How alike each pair of channels reads",
+				MetricType{Category: "semantic", Metric: "channel", MultiAxes: true}),
+		}
+	case "cluster":
+		byMessage := option("Messages", "semantic;message;true", "Every message placed by subject matter",
+			MetricType{Category: "semantic", Metric: "message", MultiAxes: true})
+		byDate := option("Topics & Date", "semantic;date;true", "How the topic mix shifted",
+			MetricType{Category: "semantic", Metric: "date", MultiAxes: true})
+		if c.ChartType == ScatterChart {
+			return []discord.StringSelectMenuOption{byMessage}
+		}
+		// Only a scatter can place individual messages; on any other chart the
+		// projected points have no value to plot and would come out blank.
+		return []discord.StringSelectMenuOption{byDate}
 	default:
 		return []discord.StringSelectMenuOption{}
 	}

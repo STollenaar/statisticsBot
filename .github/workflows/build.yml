@@ -66,7 +66,16 @@ jobs:
         run: |
           mkdir -p build
           cd cmd/statisticsbot
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -linkmode external -extldflags \"-static\"" -o ../../build/statisticsbot
+          # Dynamically linked on purpose. DuckDB extensions are shared objects
+          # loaded with dlopen, which a fully static binary cannot do: with
+          # -extldflags "-static" the process dumps core on LOAD quack. The
+          # runtime image is Debian with glibc and libstdc++, so linking against
+          # them is fine, and the builder's glibc is older than the runtime's.
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../../build/statisticsbot
+          cd ../..
+          # Same DuckDB version and platform as the binary above; the image
+          # ships these so it never fetches code at runtime.
+          go run ./tools/duckdb-ext build/duckdb_extensions quack httpfs
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4 # More information on this action can be found below in the 'AWS Credentials' section
