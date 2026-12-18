@@ -16,30 +16,45 @@ data "terraform_remote_state" "aws_iam" {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
+locals {
+  # SSM parameters this bot and its backup cronjobs read
+  # (terraform/kubernetes_statisticsbot/main.tf, terraform/kubernetes/cronjobs.tf env).
+  own_ssm_parameters = [
+    "/discord_tokens/statisticsbot",
+    "/backblaze/statisticsbot/key_id",
+    "/backblaze/statisticsbot/application_key",
+    "/statisticsbot/auth_token",
+    "/statisticsbot/encryption_public",
+    "/statisticsbot/quack_token",
+    "/ollama/self_api_key",
+  ]
+  ssm_parameters = local.own_ssm_parameters
+}
+
 data "aws_iam_policy_document" "ssm_access_role_policy_document" {
   statement {
     sid    = "KMSDecryption"
     effect = "Allow"
-    actions = [
-      "kms:ListKeys",
-      "kms:GetPublicKey",
-      "kms:DescribeKey",
-      "kms:Decrypt",
-    ]
-    resources = [
-      "*"
-    ]
+    # The parameters are SecureStrings under the AWS-managed aws/ssm key: allow
+    # decrypt only when SSM makes the call, never direct use of other KMS keys.
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.ca-central-1.amazonaws.com"]
+    }
   }
   statement {
-    sid    = "SSMAccess"
-    effect = "Allow"
-    actions = [
-      "ssm:GetParametersByPath",
-      "ssm:GetParameters",
-      "ssm:GetParameter",
-      "ssm:DescribeParameters",
+    sid     = "SSMAccess"
+    effect  = "Allow"
+    actions = ["ssm:GetParameter", "ssm:GetParameters"]
+    resources = [
+      for p in local.ssm_parameters :
+      "arn:aws:ssm:ca-central-1:${data.aws_caller_identity.current.account_id}:parameter${p}"
     ]
-    resources = ["*"]
   }
 }
 
