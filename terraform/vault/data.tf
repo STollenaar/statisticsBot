@@ -16,10 +16,6 @@ data "terraform_remote_state" "iam_role" {
   }
 }
 
-data "aws_ssm_parameter" "vault_root" {
-  name = "/vault/root"
-}
-
 data "aws_ssm_parameter" "vault_client_id" {
   name = "/vault/serviceprincipals/talos/client_id"
 }

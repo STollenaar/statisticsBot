@@ -19,21 +19,30 @@ provider "registry.opentofu.org/hashicorp/aws" {
   ]
 }
 
-provider "registry.opentofu.org/hashicorp/hcp" {
-  version     = "0.76.0"
-  constraints = "~> 0.76.0"
+provider "registry.opentofu.org/hashicorp/helm" {
+  version     = "2.10.1"
+  constraints = "~> 2.10.1"
   hashes = [
-    "h1:3Dl+CrolaMwbWJzAX6ruEWcz/2JPw1wTSBlLFJAJ4EA=",
-    "zh:1dcf184b77326a0b28077f21277781d796ac45cd7ace78db4433660e59ebf96e",
-    "zh:262b819bb0efb1def144d917b3ebdb1306892a720a9066bb034b189edbab742b",
-    "zh:3628a60b715acae3e918079da05682c2e617e63079e6cea6115c7f59c3034531",
-    "zh:426a0f58b888773a142433ca38ec589dbd32927a830e919618de41c24ee870bf",
-    "zh:66e9f0f25c60f09933151527476fb138f9de7cd875a15446242f8b78efb7663b",
-    "zh:76af925f5b16b4013c337ce8c58d1ecec37b8a2db6e80121b2fbf8e99eb2afd9",
-    "zh:7eb5da095a7b0b578bceca47a3f4576dfd39bbf6d3d976e231ff87cc6467bcef",
-    "zh:8986a47c5438785f4d72a14f5c79ee1ec0d5ef39f5fda79547119ee8753e7fd0",
-    "zh:a3d2263ce9fc112fd32707e767ce8bd605ed4a4c3b53591903e6c50010a5f022",
-    "zh:c8cd6bd35d6f9e14787dc9e302f2d2c19157c9a26240766e68cba142a5611e87",
+    "h1:0w9kPRhqXa+McnKdns1On4tPzIn9xOCBQSjGAUAdGvA=",
+    "h1:3p+LTi8PljmlQo67UfxxvnQWv5a/Ppx6/yBMyICXWJE=",
+    "h1:CTge/uTlNBjTiJ3lAFS97NMrdmPncOGxsTOr7qOiYoc=",
+    "h1:EsqLcl1T/qDDb/JuYEa9Gbasz1OcEyB7UDl3rIJ7+fY=",
+    "h1:G+w72uSLOmTFjFIJTr9XRCMJlJcFCCvUbVd6nLXeYy0=",
+    "h1:PehMe2EC+iWDVEhrk6ers9Iy+bznwN0jO8W40BWRjbk=",
+    "h1:b2ByAR/iwNSo4fZPrFvqiCxKwF+RooO/MScNvowjI7I=",
+    "h1:n4ndLalKkuRf59WSpnHS4hpMRu1x/6NapeNrgKlv4q0=",
+    "h1:pMsxzhczlKOgUnn+RUX7MaYT9sWUgvn8SysfJ+OtIQc=",
+    "h1:vvq/gyvBXoibWZdmTVLMBbyNR1VfZYi+4HeXnDr1Ws4=",
+    "zh:5c989cfa261f6c81df0b372ed454ea62333cfebabb47e50682324d5ef4901f25",
+    "zh:690425aab09ca1c024974f5c914eecf6a44905d5253eaa2277db7bf98a6875f3",
+    "zh:8c0d3936675136fa481d5b6733deebdc0393f4a03cd76f5a616f10addf1ad8af",
+    "zh:b058e7e9672162d4273fd5f306d84e74a0696e0438b9148c3f4d81e08cb73926",
+    "zh:b6869dd467b4304b5c34ec99d6ca61e20b8309fdab85d2041229b891620f1196",
+    "zh:cfb9a3cafadbaf03fa445ada92e52771437736467a7c13a6d5a37642bf9ab949",
+    "zh:d125e381043e00186802c9eaf4e8674862baf3905d4803702659ba252df43018",
+    "zh:f8d1bc307832632024800353eaf10bcae68a444a90ffc6b81d5cef916c12771c",
+    "zh:fbeb923a7d7b50d8647a1678f8d66499bdbcc82ff71783b0f0f73885755c36b5",
+    "zh:fde892f385ddfa019e897cbdd6033bd3ab701cb20149c1bbd5c89efcd4410f2b",
   ]
 }
 
