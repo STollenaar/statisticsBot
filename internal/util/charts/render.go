@@ -2,6 +2,7 @@ package charts
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -76,10 +77,19 @@ func (c *ChartTracker) renderTo(data []*ChartData, title, path string) error {
 	return render.MakeChartSnapshot(chart.RenderContent(), path)
 }
 
+// ErrNoData is returned when the selection matched no rows. Separate from a
+// failure because nothing went wrong: every renderer will happily serialize an
+// empty series, so without this the user got a blank picture, no error, and no
+// clue that the date range was simply empty.
+var ErrNoData = errors.New("no data for that selection; try a wider date range")
+
 func (c *ChartTracker) GenerateChart(client *bot.Client) (*discord.File, error) {
 	data, err := c.getData(client)
 	if err != nil {
 		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, ErrNoData
 	}
 	slog.Debug("generating chart", slog.Any("data", data))
 

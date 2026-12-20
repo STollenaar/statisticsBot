@@ -3,6 +3,7 @@ package charts
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -59,57 +60,7 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 				discord.StringSelectMenuComponent{
 					CustomID:    "chart_type",
 					Placeholder: "Select chart type",
-					Options: []discord.StringSelectMenuOption{
-						{
-							Label:   "Pie",
-							Value:   "pie",
-							Default: c.ChartType == PieChart,
-						},
-						{
-							Label:   "Graph",
-							Value:   "graph",
-							Default: c.ChartType == LineChart,
-						},
-						{
-							Label:   "Histogram",
-							Value:   "histogram",
-							Default: c.ChartType == BarChart,
-						},
-						{
-							Label:   "Sunburst",
-							Value:   "sunburst",
-							Default: c.ChartType == SunburstChart,
-						},
-						{
-							Label:   "Heatmap",
-							Value:   "heatmap",
-							Default: c.ChartType == HeatmapChart,
-						},
-						{
-							Label:       "River",
-							Value:       "themeriver",
-							Description: "How a mix shifted over time",
-							Default:     c.ChartType == ThemeRiverChart,
-						},
-						{
-							Label:       "Radar",
-							Value:       "radar",
-							Description: "Compare a few subjects on shared axes",
-							Default:     c.ChartType == RadarChart,
-						},
-						{
-							Label:       "Scatter",
-							Value:       "scatter",
-							Description: "Messages placed by what they are about",
-							Default:     c.ChartType == ScatterChart,
-						},
-						{
-							Label:       "Network",
-							Value:       "network",
-							Description: "Who resembles whom, as a web",
-							Default:     c.ChartType == NetworkChart,
-						},
-					},
+					Options:     c.chartTypeOptions(),
 				},
 			},
 		},
@@ -212,6 +163,58 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 	})
 
 	return components
+}
+
+// chartTypeOptions lists the chart types that suit the chosen metric, and
+// clears the current selection when it is not among them.
+//
+// Filtering here rather than refusing at submit time: a form that offers Pie
+// for "Avg. Message Length" and then will not generate it is worse than one
+// that does not offer it, because nothing says why. With no metric chosen yet
+// every type is offered, and the selection is re-checked once there is one.
+func (c *ChartTracker) chartTypeOptions() []discord.StringSelectMenuOption {
+	types := []struct {
+		label, value, description string
+		kind                      ChartType
+	}{
+		{"Pie", "pie", "Shares of a total", PieChart},
+		{"Graph", "graph", "A value over a sequence", LineChart},
+		{"Histogram", "histogram", "Compare values side by side", BarChart},
+		{"Sunburst", "sunburst", "Shares of a total, nested", SunburstChart},
+		{"Heatmap", "heatmap", "Two groupings against each other", HeatmapChart},
+		{"River", "themeriver", "How a mix shifted over time", ThemeRiverChart},
+		{"Radar", "radar", "Compare a few subjects on shared axes", RadarChart},
+		{"Scatter", "scatter", "Messages placed by what they are about", ScatterChart},
+		{"Network", "network", "Who resembles whom, as a web", NetworkChart},
+	}
+
+	var options []discord.StringSelectMenuOption
+	var offered []ChartType
+	for _, t := range types {
+		if !c.suitsMetric(t.kind) {
+			continue
+		}
+		offered = append(offered, t.kind)
+		options = append(options, discord.StringSelectMenuOption{
+			Label:       t.label,
+			Value:       t.value,
+			Description: t.description,
+			Default:     c.ChartType == t.kind,
+		})
+	}
+	if c.ChartType != "" && !slices.Contains(offered, c.ChartType) {
+		c.ChartType = ""
+	}
+	return options
+}
+
+// suitsMetric reports whether a chart type can honestly present the chosen
+// metric. Everything is allowed until a metric is picked.
+func (c *ChartTracker) suitsMetric(kind ChartType) bool {
+	if (c.Metric == MetricType{}) {
+		return true
+	}
+	return c.Metric.Additive() || !kind.partOfWhole()
 }
 
 func (c *ChartTracker) getOptionalSettings() []discord.LayoutComponent {

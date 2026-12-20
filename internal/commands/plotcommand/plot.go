@@ -1,6 +1,7 @@
 package plotcommand
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -293,7 +294,7 @@ func (p PlotCommand) ComponentHandler(event *events.ComponentInteractionCreate) 
 			// which would run GenerateChart a second time: the selections still
 			// satisfy CanGenerate, so it would repeat the work that just failed.
 			components := formComponents(chartTracker, map[string][]discord.LayoutComponent{
-				"main": errorBlock("Error happened while processing selection"),
+				"main": generationError(err),
 			})
 			_, err = event.Client().Rest.UpdateInteractionResponse(event.ApplicationID(), event.Token(), discord.MessageUpdate{
 				Components: &components,
@@ -325,6 +326,18 @@ func extractModalSubmitData(components []discord.LayoutComponent) map[string]str
 		formData[input.CustomID] = input.Value
 	}
 	return formData
+}
+
+// generationError turns a GenerateChart failure into something worth showing.
+//
+// charts.ErrNoData is the user's to fix — their date range matched nothing — so
+// it is quoted. Anything else is a fault on our side and stays vague on screen
+// while the detail goes to the log.
+func generationError(err error) []discord.LayoutComponent {
+	if errors.Is(err, charts.ErrNoData) {
+		return errorBlock(err.Error())
+	}
+	return errorBlock("Error happened while processing selection")
 }
 
 // errorBlock renders messages as a red container, to be handed to
@@ -372,8 +385,7 @@ func (p PlotCommand) displayPlotSelection(event *events.GenericEvent, token stri
 		chart, err := chartTracker.GenerateChart(event.Client())
 		if err != nil {
 			slog.Error("plot error", slog.Any("err", err))
-			components = formComponents(chartTracker, withError(errors,
-				"Error happened while processing selection"))
+			components = formComponents(chartTracker, withErrorBlocks(errors, generationError(err)))
 		} else {
 			files = append(files, chart)
 			// The heading carries the chart as its thumbnail, so this one case
@@ -416,13 +428,13 @@ func toString(in []snowflake.ID) (out []string) {
 	return
 }
 
-// withError returns errors with one more message added to its "main" block,
+// withErrorBlocks returns errors with more blocks added to its "main" entry,
 // without mutating the map the caller passed in.
-func withError(errors map[string][]discord.LayoutComponent, message string) map[string][]discord.LayoutComponent {
-	merged := make(map[string][]discord.LayoutComponent, len(errors)+1)
-	for key, blocks := range errors {
-		merged[key] = blocks
+func withErrorBlocks(errs map[string][]discord.LayoutComponent, blocks []discord.LayoutComponent) map[string][]discord.LayoutComponent {
+	merged := make(map[string][]discord.LayoutComponent, len(errs)+1)
+	for key, existing := range errs {
+		merged[key] = existing
 	}
-	merged["main"] = append(append([]discord.LayoutComponent{}, errors["main"]...), errorBlock(message)...)
+	merged["main"] = append(append([]discord.LayoutComponent{}, errs["main"]...), blocks...)
 	return merged
 }

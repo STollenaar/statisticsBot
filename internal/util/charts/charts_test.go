@@ -63,6 +63,14 @@ func seed(t *testing.T) {
 			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 			id, testGuild, channel, user, reactions[i%len(reactions)], date)
 
+		// A bot reply, so the interaction metrics have something to group.
+		// interaction_author_id is who invoked it; author_id is the bot.
+		exec(t, `INSERT INTO bot_messages
+			(id, guild_id, channel_id, author_id, interaction_author_id, content, date, version)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING`,
+			"bot-"+id, testGuild, channel, "bot-"+users[i%len(users)], user,
+			fmt.Sprintf("reply %d", i), date)
+
 		if err := database.SaveMessageMood(id, "test-mood", emotions[i%len(emotions)],
 			float32(0.5+rng.Float64()*0.4), []float32{0.1, 0.2}); err != nil {
 			t.Fatalf("seeding mood: %v", err)

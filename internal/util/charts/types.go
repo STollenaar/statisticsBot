@@ -139,3 +139,36 @@ func GetMetricType(in string) MetricType {
 	}
 	return MetricType{Category: cat, Metric: metric, MultiAxes: multi == "true"}
 }
+
+// Additive reports whether a metric's values mean anything added together.
+//
+// Counts do: two users' message counts sum to the pair's total. Averages and
+// rates do not — adding one user's average message length to another's is
+// arithmetic without a referent, and the same goes for a per-day frequency, a
+// mean classifier confidence, a mean cosine distance and a similarity
+// percentage.
+//
+// It matters because some chart types are claims about parts of a whole. A pie,
+// a sunburst and a river all say "these pieces add up to this total", so
+// rendering a non-additive metric in one states something false, however valid
+// the option was. See chartTypesFor.
+func (m MetricType) Additive() bool {
+	switch m.Metric {
+	case "count", "cluster":
+		return true
+	default:
+		// avg_length, freq, intensity, novelty, similarity.
+		return false
+	}
+}
+
+// partOfWhole reports whether a chart type presents its values as shares of a
+// total.
+func (t ChartType) partOfWhole() bool {
+	switch t {
+	case PieChart, SunburstChart, ThemeRiverChart:
+		return true
+	default:
+		return false
+	}
+}
