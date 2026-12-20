@@ -2,11 +2,9 @@ package charts
 
 import (
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
-	"github.com/disgoorg/snowflake/v2"
 	"github.com/stollenaar/statisticsbot/internal/database"
 	"github.com/stollenaar/statisticsbot/internal/util"
 )
@@ -52,34 +50,12 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 		slog.Debug("Database query execution time", slog.Duration("duration", time.Since(queryStartTime)))
 	}
 
-	usernames, channels := make(map[string]string), make(map[string]string) // Cache for user and channel IDs
-
-	// Pre-fetch users if grouping by "user"
-	if c.GroupBy.Metric == "user" || c.GroupBy.Metric == "bot" {
-
-		members := slices.Collect(client.Caches.Members(snowflake.MustParse(c.GuildID))) // Fetch up to 1000 at a time
-
-		for _, m := range members {
-			usernames[m.User.ID.String()] = m.User.Username
-		}
-	}
-
-	// Pre-fetch channels if grouping by "channel"
-	if c.GroupBy.Metric == "channel" || c.GroupBy.Category == "channel" {
-		guildChannels := slices.Collect(client.Caches.ChannelsForGuild(snowflake.MustParse(c.GuildID)))
-		if err == nil {
-			for _, ch := range guildChannels {
-				channels[ch.ID().String()] = ch.Name()
-
-			}
-		} else {
-			slog.Error("Error fetching guild channels", slog.Any("err", err))
-		}
-		threads := client.Caches.GuildThreadsInChannel(snowflake.MustParse(c.GuildID))
-		for _, thread := range threads {
-			channels[thread.ID().String()] = thread.Name()
-		}
-	}
+	// Names are resolved through one memoizing resolver rather than by
+	// pre-loading the whole member list: the caches answer nearly everything,
+	// and the ids that are left are people who have since left the guild, whom
+	// no amount of pre-loading would have covered.
+	names := util.NewNameResolver(client, c.GuildID)
+	xKind, yKind := c.GroupBy.axisKinds()
 
 	var allData []*ChartData
 
@@ -97,92 +73,11 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 		if err != nil {
 			break
 		}
-		var xLabel, yLabel string
-		switch {
-		case c.GroupBy.Metric == "bot" && !c.GroupBy.MultiAxes:
-			fallthrough
-		case c.GroupBy.Metric == "user" && !c.GroupBy.MultiAxes:
-			if name, found := usernames[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-		case c.GroupBy.Metric == "channel" && !c.GroupBy.MultiAxes:
-			if name, found := channels[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-		case c.GroupBy.Metric == "date":
-			xLabel = xaxes
-		case c.GroupBy.Metric == "reaction" && !c.GroupBy.MultiAxes:
-			// The emoji name is its own label. A custom emoji is swapped for its
-			// image at render time; see emojiAxisLabelJS.
-			xLabel = xaxes
-		case c.GroupBy.Category == "mood" && !c.GroupBy.MultiAxes:
-			// go_emotions labels are already words ("joy", "annoyance").
-			xLabel = xaxes
-		case c.GroupBy.Category == "mood" && c.GroupBy.Metric == "user":
-			if name, found := usernames[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-			yLabel = yaxes
-		case c.GroupBy.Category == "mood" && c.GroupBy.Metric == "channel":
-			if name, found := channels[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-			yLabel = yaxes
-		case c.GroupBy.Category == "mood":
-			// The hour and date groupings: both axes are already readable, and
-			// the hour sits on the y axis as a two-digit string that sorts
-			// correctly as text.
-			xLabel, yLabel = xaxes, yaxes
-		case c.GroupBy.Category == "channel" && c.GroupBy.Metric == "user" && c.GroupBy.MultiAxes:
-			if name, found := usernames[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-			if name, found := channels[yaxes]; found {
-				yLabel = name
-			} else {
-				yLabel = yaxes
-			}
-		case c.GroupBy.Category == "reaction" && c.GroupBy.Metric == "user" && c.GroupBy.MultiAxes:
-			if name, found := usernames[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-			yLabel = yaxes
-		case c.GroupBy.Category == "reaction" && c.GroupBy.Metric == "channel" && c.GroupBy.MultiAxes:
-			if name, found := channels[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-			yLabel = yaxes
-		case c.GroupBy.Category == "interaction" && c.GroupBy.Metric == "user" && c.GroupBy.MultiAxes:
-			if name, found := usernames[xaxes]; found {
-				xLabel = name
-			} else {
-				xLabel = xaxes
-			}
-			if name, found := usernames[yaxes]; found {
-				yLabel = name
-			} else {
-				yLabel = yaxes
-			}
-		}
 		allData = append(allData, &ChartData{
 			Xaxes:  xaxes,
-			XLabel: xLabel,
-			YLabel: yLabel,
+			XLabel: label(names, xKind, xaxes),
 			Yaxes:  yaxes,
+			YLabel: label(names, yKind, yaxes),
 			Value:  value,
 		})
 	}

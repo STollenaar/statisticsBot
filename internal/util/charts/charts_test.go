@@ -292,6 +292,121 @@ func TestRenderersEmitSeries(t *testing.T) {
 	}
 }
 
+// similarityBand builds a matrix shaped like a real one: everybody fairly alike,
+// with two groups who are a little more alike within themselves. An absolute
+// cutoff cannot separate these, which is why the graph used to link everyone to
+// everyone.
+func similarityBand(groups [][]string) []*ChartData {
+	groupOf := map[string]int{}
+	var all []string
+	for i, group := range groups {
+		for _, name := range group {
+			groupOf[name] = i
+			all = append(all, name)
+		}
+	}
+	var data []*ChartData
+	for i, a := range all {
+		for j, b := range all {
+			value := 100.0
+			if a != b {
+				// 0.74 across groups, 0.88 within, nudged so no two pairs tie.
+				value = 74
+				if groupOf[a] == groupOf[b] {
+					value = 88
+				}
+				value += float64((i*7+j*3)%9) / 10
+			}
+			data = append(data, &ChartData{
+				Xaxes: a, Yaxes: b, XLabel: a, YLabel: b, Value: value,
+			})
+		}
+	}
+	return data
+}
+
+// A similarity graph has to be a ranking, not a threshold: in embedding space
+// everyone in one server is broadly alike, so the old absolute floor kept every
+// pair and drew a complete graph, which has the same shape whatever the data.
+func TestNetworkIsNotComplete(t *testing.T) {
+	groups := [][]string{
+		{"ana", "ben", "cara", "dan", "eve", "finn"},
+		{"gia", "hal", "ida", "jon", "kay", "lou"},
+	}
+	data := similarityBand(groups)
+	nodes, links := genNetwork(data)
+
+	if len(nodes) != 12 {
+		t.Fatalf("got %d nodes, want 12", len(nodes))
+	}
+	complete := 12 * 11 / 2
+	if len(links) >= complete {
+		t.Fatalf("drew %d links for 12 subjects: that is the complete graph", len(links))
+	}
+	if len(links) > 12*networkNeighbours {
+		t.Errorf("drew %d links, more than %d subjects times %d neighbours each",
+			len(links), 12, networkNeighbours)
+	}
+	t.Logf("%d subjects, %d links (complete would be %d)", len(nodes), len(links), complete)
+
+	// Every edge must join two members of the same group: within-group pairs are
+	// uniformly more alike, so a cross-group edge would mean the shortlist is
+	// not sorted by similarity.
+	groupOf := map[string]int{}
+	for i, group := range groups {
+		for _, name := range group {
+			groupOf[name] = i
+		}
+	}
+	for _, l := range links {
+		if groupOf[l.Source.(string)] != groupOf[l.Target.(string)] {
+			t.Errorf("edge %v-%v crosses the two groups", l.Source, l.Target)
+		}
+	}
+
+	// Nobody may be left out: "talks like nobody here" is a finding, but it is
+	// not what this data says.
+	seen := map[string]bool{}
+	for _, l := range links {
+		seen[l.Source.(string)] = true
+		seen[l.Target.(string)] = true
+	}
+	for _, n := range nodes {
+		if !seen[n.Name] {
+			t.Errorf("%s has no edges at all", n.Name)
+		}
+		if n.SymbolSize == nil {
+			t.Errorf("%s has no size", n.Name)
+		}
+	}
+
+	// Similar subjects have to end up adjacent on the circle, which is where
+	// the ordering of the node list lands them.
+	var crossings int
+	for i := range nodes {
+		next := nodes[(i+1)%len(nodes)]
+		if groupOf[nodes[i].Name] != groupOf[next.Name] {
+			crossings++
+		}
+	}
+	if crossings > 2 {
+		t.Errorf("the ring crosses between the groups %d times, want 2", crossings)
+	}
+
+	// The same matrix must always produce the same picture.
+	for range 3 {
+		again, againLinks := genNetwork(data)
+		if len(againLinks) != len(links) {
+			t.Fatal("link count changed between runs")
+		}
+		for i := range nodes {
+			if again[i].Name != nodes[i].Name {
+				t.Fatalf("node order changed between runs at %d", i)
+			}
+		}
+	}
+}
+
 func content(t *testing.T, c *ChartTracker, kind ChartType, data []*ChartData) string {
 	t.Helper()
 	c.ChartType = kind
@@ -606,5 +721,145 @@ func TestUnicodeEmojiRender(t *testing.T) {
 	t.Logf("coloured pixels (no bars drawn, so emoji only): %d", coloured)
 	if coloured == 0 {
 		t.Error("unicode emoji did not render in colour: is fonts-noto-color-emoji installed?")
+	}
+}
+
+// longLabels is a worst case for layout: the most categories a chart will show,
+// each labelled with a name as long as Discord allows. Rotated usernames of this
+// length were what ran off the bottom of the canvas.
+func longLabels() []*ChartData {
+	names := []string{
+		"ThisIsAVeryLongUsername", "another_extremely_long_name", "short",
+		"xX_DarkLordOfTheSith_Xx", "a_person_with_opinions", "mediumlength",
+		"yet_another_long_handle", "concerned_citizen_1987", "bob",
+		"the_one_who_posts_a_lot", "quietlurker", "emoji_enthusiast_42",
+		"longestnameintheserverbyfar", "someone_else_entirely", "final_user",
+	}
+	data := make([]*ChartData, 0, len(names))
+	for i, n := range names {
+		data = append(data, &ChartData{
+			Xaxes: n, XLabel: n,
+			Yaxes: "joy", YLabel: "joy",
+			Value: float64(100 - i*3),
+		})
+	}
+	return data
+}
+
+// edgeInk counts non-background pixels in the outermost ring of the image.
+//
+// The snapshot is the ECharts canvas itself, painted on an opaque white
+// background, so anything the layout pushed past the canvas edge is cropped
+// exactly there and leaves ink on the border. A chart laid out inside its canvas
+// leaves that ring white.
+func edgeInk(t *testing.T, path string) (ink, w, h int) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	marked := func(x, y int) bool {
+		r, g, bl, _ := img.At(x, y).RGBA()
+		// Anti-aliased text against white starts well below this.
+		return r < 0xe000 || g < 0xe000 || bl < 0xe000
+	}
+	for x := b.Min.X; x < b.Max.X; x++ {
+		if marked(x, b.Min.Y) {
+			ink++
+		}
+		if marked(x, b.Max.Y-1) {
+			ink++
+		}
+	}
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		if marked(b.Min.X, y) {
+			ink++
+		}
+		if marked(b.Max.X-1, y) {
+			ink++
+		}
+	}
+	return ink, b.Dx(), b.Dy()
+}
+
+// Nothing a chart draws may fall outside the image.
+//
+// Long category labels, a long title and a crowded legend all used to overflow:
+// the canvas was sized to the browser window rather than to a fixed size, and the
+// plotting area had fixed margins that took no account of how much room the axis
+// labels needed, so ECharts drew them past the edge and the snapshot cropped them
+// mid-word.
+func TestChartFitsCanvas(t *testing.T) {
+	longTitle := "Semantic Similarity By Semantic User Over The Selected Range"
+	matrix := []*ChartData{}
+	for _, a := range longLabels()[:8] {
+		for _, b := range longLabels()[:8] {
+			matrix = append(matrix, &ChartData{
+				Xaxes: a.Xaxes, XLabel: a.XLabel,
+				Yaxes: b.Xaxes, YLabel: b.XLabel,
+				Value: a.Value + b.Value,
+			})
+		}
+	}
+	river := []*ChartData{}
+	for _, month := range []string{"2026-01", "2026-02", "2026-03"} {
+		for _, topic := range longLabels()[:6] {
+			river = append(river, &ChartData{
+				XLabel: month, YLabel: topic.XLabel, Value: topic.Value,
+			})
+		}
+	}
+
+	// A year grouped by day: the single biggest axis the form can produce, and
+	// the one where every label is shown by default.
+	year := []*ChartData{}
+	for d := range 365 {
+		day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, d).Format("2006-01-02")
+		year = append(year, &ChartData{Xaxes: day, XLabel: day, Value: float64(d % 40)})
+	}
+
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name  string
+		chart ChartType
+		data  []*ChartData
+	}{
+		{"bar", BarChart, longLabels()},
+		{"line", LineChart, longLabels()},
+		{"line_year", LineChart, year},
+		{"bar_year", BarChart, year},
+		{"pie", PieChart, longLabels()},
+		{"heatmap", HeatmapChart, matrix},
+		{"sunburst", SunburstChart, matrix},
+		{"river", ThemeRiverChart, river},
+		{"radar", RadarChart, matrix},
+		{"network", NetworkChart, matrix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ChartTracker{
+				ChartType: tc.chart,
+				Metric:    MetricType{Category: "message", Metric: "count"},
+				GroupBy:   MetricType{Category: "single", Metric: "user"},
+			}
+			out := filepath.Join(dir, tc.name+".png")
+			snapshot(t, func() error { return c.renderTo(tc.data, longTitle, out) })
+
+			ink, w, h := edgeInk(t, out)
+			t.Logf("%dx%d, %d pixels of ink on the border", w, h, ink)
+			if w != 960 || h != 620 {
+				t.Errorf("canvas is %dx%d, want a fixed 960x620", w, h)
+			}
+			// A handful of anti-aliased pixels would be tolerable; a clipped
+			// label leaves dozens.
+			if ink > 8 {
+				t.Errorf("%d pixels of ink on the border: something was drawn outside the canvas", ink)
+			}
+		})
 	}
 }

@@ -1,7 +1,6 @@
 package plotcommand
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -283,7 +282,8 @@ func (p PlotCommand) ComponentHandler(event *events.ComponentInteractionCreate) 
 		// in.
 		p.displayPlotSelection(event.GenericEvent, event.Token(), chartTracker,
 			map[string][]discord.LayoutComponent{
-				"main": errorBlock("Not all required options have been selected"),
+				"main": errorBlock(fmt.Sprintf("Still to select: %s",
+					strings.Join(chartTracker.Missing(), ", "))),
 			})
 	} else {
 		event.DeferUpdateMessage()
@@ -330,11 +330,12 @@ func extractModalSubmitData(components []discord.LayoutComponent) map[string]str
 
 // generationError turns a GenerateChart failure into something worth showing.
 //
-// charts.ErrNoData is the user's to fix — their date range matched nothing — so
-// it is quoted. Anything else is a fault on our side and stays vague on screen
-// while the detail goes to the log.
+// Some failures are the user's to fix — the date range matched nothing, the
+// user filter left one person to compare against themselves — and those are
+// quoted, because the form is right there. Anything else is a fault on our side
+// and stays vague on screen while the detail goes to the log.
 func generationError(err error) []discord.LayoutComponent {
-	if errors.Is(err, charts.ErrNoData) {
+	if charts.IsSelection(err) {
 		return errorBlock(err.Error())
 	}
 	return errorBlock("Error happened while processing selection")

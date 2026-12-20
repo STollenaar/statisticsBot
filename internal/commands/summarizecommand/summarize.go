@@ -11,7 +11,6 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
-	"github.com/disgoorg/snowflake/v2"
 	"github.com/google/uuid"
 	"github.com/stollenaar/statisticsbot/internal/database"
 	"github.com/stollenaar/statisticsbot/internal/util"
@@ -86,6 +85,11 @@ func (s SummarizeCommand) Handler(event *events.ApplicationCommandInteractionCre
 
 	var messages []util.SummaryBody
 
+	// The summary reads better, and the model distinguishes speakers far more
+	// reliably, when the authors are named. Nick alone used to leave everyone
+	// without a server nickname identified by their raw snowflake.
+	names := util.NewNameResolver(event.Client(), event.GuildID().String())
+
 	for rs.Next() {
 		var author_id, content string
 		err := rs.Scan(&author_id, &content)
@@ -100,16 +104,8 @@ func (s SummarizeCommand) Handler(event *events.ApplicationCommandInteractionCre
 			}
 			return
 		}
-		var nickname string
-
-		member, _ := event.Client().Caches.Member(*event.GuildID(), snowflake.MustParse(author_id))
-		if member.Nick == nil {
-			nickname = author_id
-		} else {
-			nickname = *member.Nick
-		}
 		messages = append(messages, util.SummaryBody{
-			Author:  nickname,
+			Author:  names.User(author_id),
 			Message: content,
 		})
 	}

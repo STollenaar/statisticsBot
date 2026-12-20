@@ -60,6 +60,12 @@ func init() {
 				cache.FlagGuilds,
 				cache.FlagChannels,
 				cache.FlagMessages,
+				// Without this every chart and summary shows raw user
+				// snowflakes: the database stores author ids, and the only
+				// local source for a nickname is this cache. IntentGuildMembers
+				// is already requested, so the members arrive either way and
+				// were being thrown away on receipt.
+				cache.FlagMembers,
 			),
 		),
 		bot.WithEventListenerFunc(func(event *events.ApplicationCommandInteractionCreate) {
