@@ -131,20 +131,28 @@ func (c *ChartTracker) buildQuery(start, end time.Time) (query string, err error
 		query = fmt.Sprintf(MessageQuery, "messages", selectExpr, aggExpr)
 	}
 
-	var filters []string
-	if len(c.Users) > 0 {
-		filters = append(filters, fmt.Sprintf(`author_id in (%s)`, strings.Join(c.Users, ", ")))
+	// Which column the user filter means, and which table alias to qualify it
+	// with. On bot_messages the person who did something is
+	// interaction_author_id; author_id is the bot that answered, so filtering
+	// that against a list of people matched nothing and the chart came back
+	// empty whenever a user was selected.
+	alias, userColumn := "", "author_id"
+	switch c.Metric.Category {
+	case "interaction":
+		userColumn = "interaction_author_id"
+	case "mood":
+		// The mood query joins message_moods, so the message columns need
+		// their alias.
+		alias = "m"
 	}
-	if len(c.Channels) > 0 {
-		filters = append(filters, fmt.Sprintf(`channel_id in (%s)`, strings.Join(c.Channels, ", ")))
-	}
-
-	whereClause := ""
+	filters := c.scope().Predicates(alias, userColumn)
 	if c.Metric.Category == "interaction" {
 		filters = append(filters, "interaction_author_id IS NOT NULL")
 	}
+
+	whereClause := ""
 	if len(filters) > 0 {
-		whereClause = fmt.Sprintf("AND %s", strings.Join(filters, " AND "))
+		whereClause = "AND " + strings.Join(filters, " AND ")
 	}
 
 	query += fmt.Sprintf(QueryCont, whereClause, groupField, orderByField)

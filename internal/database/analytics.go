@@ -52,7 +52,7 @@ type SampledEmbedding struct {
 // (tens) rather than the number of messages (up to maxAnalyticsRows). Only
 // embeddings from the given model are included, since vectors from different
 // models are not comparable and may not even share a dimension.
-func GroupCentroids(guildID, group string, start, end time.Time, model string) ([]LabeledVector, error) {
+func GroupCentroids(guildID, group string, start, end time.Time, model string, scope Scope) ([]LabeledVector, error) {
 	column, ok := groupColumns[group]
 	if !ok {
 		return nil, fmt.Errorf("cannot group embeddings by %q", group)
@@ -64,9 +64,9 @@ func GroupCentroids(guildID, group string, start, end time.Time, model string) (
 		JOIN latest_messages m ON m.id = e.id
 		WHERE m.guild_id = ? AND e.model = ?
 		  AND m.date BETWEEN ? AND ?
-		  AND m.%s IS NOT NULL AND m.%s != ''
+		  AND m.%s IS NOT NULL AND m.%s != ''%s
 		ORDER BY m.date DESC
-		LIMIT %d`, column, column, column, maxAnalyticsRows)
+		LIMIT %d`, column, column, column, scope.Clause("m", ""), maxAnalyticsRows)
 
 	rows, err := duckdbClient.Query(query, guildID, model, start, end)
 	if err != nil {
@@ -130,7 +130,7 @@ func GroupCentroids(guildID, group string, start, end time.Time, model string) (
 // the sample differs between renders of the same chart; for a cloud of points
 // that is immaterial, and it avoids pinning the result to whichever messages
 // happen to be newest.
-func SampleEmbeddings(guildID string, start, end time.Time, model string, limit int) ([]SampledEmbedding, error) {
+func SampleEmbeddings(guildID string, start, end time.Time, model string, limit int, scope Scope) ([]SampledEmbedding, error) {
 	if limit <= 0 || limit > maxAnalyticsRows {
 		limit = maxAnalyticsRows
 	}
@@ -141,8 +141,8 @@ func SampleEmbeddings(guildID string, start, end time.Time, model string, limit 
 		JOIN latest_messages m ON m.id = e.id
 		WHERE m.guild_id = ? AND e.model = ?
 		  AND m.date BETWEEN ? AND ?
-		  AND m.content IS NOT NULL AND m.content != ''
-		USING SAMPLE reservoir(%d ROWS)`, limit)
+		  AND m.content IS NOT NULL AND m.content != ''%s
+		USING SAMPLE reservoir(%d ROWS)`, scope.Clause("m", ""), limit)
 
 	rows, err := duckdbClient.Query(query, guildID, model, start, end)
 	if err != nil {
@@ -200,7 +200,7 @@ type DayValue struct {
 // inlined as a literal because DuckDB cannot bind a list parameter; it is built
 // from float32s by floatSliceToList, so nothing caller-controlled reaches the
 // query text.
-func DailySemanticNovelty(guildID string, start, end time.Time, model string, reference []float32) ([]DayValue, error) {
+func DailySemanticNovelty(guildID string, start, end time.Time, model string, reference []float32, scope Scope) ([]DayValue, error) {
 	if len(reference) == 0 {
 		return nil, fmt.Errorf("no reference vector to measure novelty against")
 	}
@@ -210,9 +210,9 @@ func DailySemanticNovelty(guildID string, start, end time.Time, model string, re
 		FROM message_embeddings e
 		JOIN latest_messages m ON m.id = e.id
 		WHERE m.guild_id = ? AND e.model = ?
-		  AND m.date BETWEEN ? AND ?
+		  AND m.date BETWEEN ? AND ?%s
 		GROUP BY day
-		ORDER BY day ASC`, floatSliceToList(reference))
+		ORDER BY day ASC`, floatSliceToList(reference), scope.Clause("m", ""))
 
 	rows, err := duckdbClient.Query(query, guildID, model, start, end)
 	if err != nil {

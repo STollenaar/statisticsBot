@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
-	"github.com/disgoorg/snowflake/v2"
 	"github.com/stollenaar/statisticsbot/internal/database"
 	"github.com/stollenaar/statisticsbot/internal/embeddings"
+	"github.com/stollenaar/statisticsbot/internal/util"
 )
 
 const (
@@ -77,12 +77,14 @@ func (c *ChartTracker) similarityData(client *bot.Client, start, end time.Time, 
 		return nil, fmt.Errorf("semantic similarity cannot group by %q", group)
 	}
 
-	centroids, err := database.GroupCentroids(c.GuildID, group, start, end, model)
+	centroids, err := database.GroupCentroids(c.GuildID, group, start, end, model, c.scope())
 	if err != nil {
 		return nil, err
 	}
 	if len(centroids) < 2 {
-		return nil, fmt.Errorf("not enough %ss with embedded messages in this range to compare", group)
+		return nil, selectionErrorf(
+			"only %d %s%s with analysed messages in this selection; at least 2 are needed to compare",
+			len(centroids), group, plural(len(centroids)))
 	}
 
 	// Most talkative first, then truncate: a matrix is only readable at a dozen
@@ -93,15 +95,19 @@ func (c *ChartTracker) similarityData(client *bot.Client, start, end time.Time, 
 		centroids = centroids[:semanticSubjects]
 	}
 
-	names := c.nameLookup(client, group)
+	names := util.NewNameResolver(client, c.GuildID)
+	kind := kindUser
+	if group == "channel" {
+		kind = kindChannel
+	}
 	var data []*ChartData
 	for _, a := range centroids {
 		for _, b := range centroids {
 			data = append(data, &ChartData{
 				Xaxes:  a.Label,
 				Yaxes:  b.Label,
-				XLabel: names.of(a.Label),
-				YLabel: names.of(b.Label),
+				XLabel: label(names, kind, a.Label),
+				YLabel: label(names, kind, b.Label),
 				// Scaled to 0-100 so the heatmap's visual map and the network's
 				// edge weights both read as percentages rather than as a
 				// fraction that rounds to nothing.
@@ -120,12 +126,13 @@ func (c *ChartTracker) similarityData(client *bot.Client, start, end time.Time, 
 // at. Individual message identity is deliberately dropped: 1500 labelled points
 // would be unreadable, and the shape of the cloud is the finding.
 func (c *ChartTracker) topicScatterData(client *bot.Client, start, end time.Time, model string) ([]*ChartData, error) {
-	sample, err := database.SampleEmbeddings(c.GuildID, start, end, model, semanticSampleSize)
+	sample, err := database.SampleEmbeddings(c.GuildID, start, end, model, semanticSampleSize, c.scope())
 	if err != nil {
 		return nil, err
 	}
 	if len(sample) < 3 {
-		return nil, fmt.Errorf("only %d embedded messages in this range, too few to project", len(sample))
+		return nil, selectionErrorf(
+			"only %d analysed messages in this selection, too few to place on a map", len(sample))
 	}
 
 	vectors := make([][]float32, len(sample))
@@ -137,12 +144,12 @@ func (c *ChartTracker) topicScatterData(client *bot.Client, start, end time.Time
 		return nil, fmt.Errorf("projection returned %d points for %d messages", len(points), len(sample))
 	}
 
-	names := c.nameLookup(client, "channel")
+	names := util.NewNameResolver(client, c.GuildID)
 	data := make([]*ChartData, 0, len(sample))
 	for i, s := range sample {
 		data = append(data, &ChartData{
 			Xaxes:  s.ChannelID,
-			XLabel: names.of(s.ChannelID),
+			XLabel: label(names, kindChannel, s.ChannelID),
 			Yaxes:  s.ID,
 			Point:  &points[i],
 		})
@@ -157,12 +164,13 @@ func (c *ChartTracker) topicScatterData(client *bot.Client, start, end time.Time
 // but surprisingly legible label — far better than "Topic 3" for reading the
 // chart, and it costs only the content already fetched with the sample.
 func (c *ChartTracker) topicDriftData(start, end time.Time, model string) ([]*ChartData, error) {
-	sample, err := database.SampleEmbeddings(c.GuildID, start, end, model, semanticSampleSize)
+	sample, err := database.SampleEmbeddings(c.GuildID, start, end, model, semanticSampleSize, c.scope())
 	if err != nil {
 		return nil, err
 	}
 	if len(sample) < topicClusters {
-		return nil, fmt.Errorf("only %d embedded messages in this range, too few to cluster", len(sample))
+		return nil, selectionErrorf(
+			"only %d analysed messages in this selection, too few to group into topics", len(sample))
 	}
 
 	vectors := make([][]float32, len(sample))
@@ -259,19 +267,19 @@ func dedupeLabels(labels []string) []string {
 // of hundreds of thousands of vectors either way, and a sample of a thousand
 // pins it to several decimal places.
 func (c *ChartTracker) noveltyData(start, end time.Time, model string) ([]*ChartData, error) {
-	sample, err := database.SampleEmbeddings(c.GuildID, start, end, model, semanticSampleSize)
+	sample, err := database.SampleEmbeddings(c.GuildID, start, end, model, semanticSampleSize, c.scope())
 	if err != nil {
 		return nil, err
 	}
 	if len(sample) == 0 {
-		return nil, fmt.Errorf("no embedded messages in this range")
+		return nil, ErrNoData
 	}
 	vectors := make([][]float32, len(sample))
 	for i, s := range sample {
 		vectors[i] = s.Vector
 	}
 
-	days, err := database.DailySemanticNovelty(c.GuildID, start, end, model, mean(vectors))
+	days, err := database.DailySemanticNovelty(c.GuildID, start, end, model, mean(vectors), c.scope())
 	if err != nil {
 		return nil, err
 	}
@@ -288,39 +296,16 @@ func (c *ChartTracker) noveltyData(start, end time.Time, model string) ([]*Chart
 	return data, nil
 }
 
-// nameLookup resolves ids to display names, falling back to the id when the
-// cache does not have it — a user who left, or a channel the bot cannot see.
-type nameLookup map[string]string
-
-func (n nameLookup) of(id string) string {
-	if name, ok := n[id]; ok && name != "" {
-		return name
-	}
-	return id
+// scope is the form's optional user and channel filters, as the analytics
+// queries take them.
+func (c *ChartTracker) scope() database.Scope {
+	return database.Scope{Users: c.Users, Channels: c.Channels}
 }
 
-// nameLookup builds the id-to-name map for one kind of subject.
-func (c *ChartTracker) nameLookup(client *bot.Client, kind string) nameLookup {
-	names := nameLookup{}
-	if client == nil {
-		return names
+// plural is the "s" on a count that is not one.
+func plural(n int) string {
+	if n == 1 {
+		return ""
 	}
-	guild, err := snowflake.Parse(c.GuildID)
-	if err != nil {
-		return names
-	}
-	switch kind {
-	case "user":
-		for m := range client.Caches.Members(guild) {
-			names[m.User.ID.String()] = m.User.Username
-		}
-	case "channel":
-		for ch := range client.Caches.ChannelsForGuild(guild) {
-			names[ch.ID().String()] = ch.Name()
-		}
-		for _, t := range client.Caches.GuildThreadsInChannel(guild) {
-			names[t.ID().String()] = t.Name()
-		}
-	}
-	return names
+	return "s"
 }

@@ -69,70 +69,7 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 				discord.StringSelectMenuComponent{
 					CustomID:    "metric_type",
 					Placeholder: "Choose a metric to chart...",
-					Options: []discord.StringSelectMenuOption{
-						{
-							Label:       "Reaction Count",
-							Value:       "reaction;count",
-							Description: "How many times a reaction was used",
-							Default:     c.Metric == MetricType{Category: "reaction", Metric: "count"},
-						},
-						{
-							Label:       "Message Count",
-							Value:       "message;count",
-							Description: "How many messages are sent",
-							Default:     c.Metric == MetricType{Category: "message", Metric: "count"},
-						},
-						{
-							Label:       "Avg. Message Length",
-							Value:       "message;avg_length",
-							Description: "Average length of each message",
-							Default:     c.Metric == MetricType{Category: "message", Metric: "avg_length"},
-						},
-						{
-							Label:       "Message Frequency",
-							Value:       "message;freq",
-							Description: "Number of messages per day",
-							Default:     c.Metric == MetricType{Category: "message", Metric: "freq"},
-						},
-						{
-							Label:       "Bot interaction count",
-							Value:       "interaction;count",
-							Description: "How many times a bot has been interacted with",
-							Default:     c.Metric == MetricType{Category: "interaction", Metric: "count"},
-						},
-						{
-							Label:       "Mood Count",
-							Value:       "mood;count",
-							Description: "How often each emotion won a message",
-							Default:     c.Metric == MetricType{Category: "mood", Metric: "count"},
-						},
-						{
-							Label:       "Mood Intensity",
-							Value:       "mood;intensity",
-							Description: "How clear-cut the emotion readings were",
-							Default:     c.Metric == MetricType{Category: "mood", Metric: "intensity"},
-						},
-						{
-							Label:       "Semantic Similarity",
-							Value:       "semantic;similarity",
-							Description: "Who or what talks most alike",
-							Default:     c.Metric == MetricType{Category: "semantic", Metric: "similarity"},
-						},
-						{
-							Label:       "Topic Clusters",
-							Value:       "semantic;cluster",
-							Description: "What the server talks about, grouped",
-							Default:     c.Metric == MetricType{Category: "semantic", Metric: "cluster"},
-						},
-						{
-							Label:       "Semantic Novelty",
-							Value:       "semantic;novelty",
-							Description: "How unusual each day's subject matter was",
-							Default:     c.Metric == MetricType{Category: "semantic", Metric: "novelty"},
-						},
-						// {Label: "Mentions Received", Value: "mentions", Description: "Times the user was mentioned"},
-						// {Label: "Reactions Received", Value: "reactions", Description: "Reactions per user (if available)"},
-					},
+					Options:     c.metricOptions(),
 				},
 			},
 		},
@@ -165,6 +102,34 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 	return components
 }
 
+// metricOptions lists the metrics the chosen chart type can present, and clears
+// the current selection when it is not among them.
+//
+// The mirror of chartTypeOptions: between them the two menus never offer a pair
+// that does not work. Filtering only one way left the other order of picking
+// broken — choose Network first and the menu still offered all ten metrics,
+// nine of which silently un-picked the chart type on the next redraw.
+func (c *ChartTracker) metricOptions() []discord.StringSelectMenuOption {
+	var options []discord.StringSelectMenuOption
+	var offered []MetricType
+	for _, entry := range metricCatalog {
+		if c.ChartType != "" && !compatible(c.ChartType, entry.Type) {
+			continue
+		}
+		offered = append(offered, entry.Type)
+		options = append(options, discord.StringSelectMenuOption{
+			Label:       entry.Name,
+			Value:       entry.Type.ToString(),
+			Description: entry.Description,
+			Default:     c.Metric == entry.Type,
+		})
+	}
+	if (c.Metric != MetricType{}) && !slices.Contains(offered, c.Metric) {
+		c.Metric = MetricType{}
+	}
+	return options
+}
+
 // chartTypeOptions lists the chart types that suit the chosen metric, and
 // clears the current selection when it is not among them.
 //
@@ -191,7 +156,7 @@ func (c *ChartTracker) chartTypeOptions() []discord.StringSelectMenuOption {
 	var options []discord.StringSelectMenuOption
 	var offered []ChartType
 	for _, t := range types {
-		if !c.suitsMetric(t.kind) {
+		if (c.Metric != MetricType{}) && !compatible(t.kind, c.Metric) {
 			continue
 		}
 		offered = append(offered, t.kind)
@@ -208,13 +173,27 @@ func (c *ChartTracker) chartTypeOptions() []discord.StringSelectMenuOption {
 	return options
 }
 
-// suitsMetric reports whether a chart type can honestly present the chosen
-// metric. Everything is allowed until a metric is picked.
-func (c *ChartTracker) suitsMetric(kind ChartType) bool {
-	if (c.Metric == MetricType{}) {
-		return true
+// compatible reports whether a chart type can present a metric. Both menus are
+// filtered through it, so neither can offer half of a pair the other refuses.
+//
+// Two reasons a pair fails. The first is honesty: a pie, a sunburst and a river
+// are claims that the pieces add up to a total, so a mean or a rate in one
+// states something false. The second is that the pair has no grouping — a
+// scatter is the semantic projection and nothing else, a river needs time on
+// its axis — and the grouping is required, so such a pair is a dead end:
+// submitting reported "not all required options have been selected" about a
+// menu that was not on screen.
+//
+// Asked of a tracker of its own, never of the form's: getGroupBy pins the
+// grouping as a side effect wherever there is only one choice, and a
+// hypothetical question must not answer itself for the real form. Which
+// groupings exist depends on nothing else.
+func compatible(kind ChartType, metric MetricType) bool {
+	if !metric.Additive() && kind.partOfWhole() {
+		return false
 	}
-	return c.Metric.Additive() || !kind.partOfWhole()
+	probe := ChartTracker{ChartType: kind, Metric: metric}
+	return probe.getGroupBy() != nil
 }
 
 func (c *ChartTracker) getOptionalSettings() []discord.LayoutComponent {
@@ -326,10 +305,14 @@ func (c *ChartTracker) getGroupBy() *discord.ActionRowComponent {
 	case BarChart:
 		fallthrough
 	case LineChart:
-		if c.GroupBy == (MetricType{Category: "channel", Metric: "user", MultiAxes: true}) {
+		options = c.getSingleGroupBy()
+		// The grouping outlives the metric it was chosen for. Picking "Reaction
+		// Count" grouped by Emoji and then switching to "Message Count" left
+		// single;reaction selected, which is not among the options any more and
+		// sends buildQuery looking for a reaction column on the messages table.
+		if !isOption(c.GroupBy, options) {
 			c.GroupBy = MetricType{}
 		}
-		options = c.getSingleGroupBy()
 	case SunburstChart:
 		fallthrough
 	case ThemeRiverChart:
@@ -573,9 +556,15 @@ func (c *ChartTracker) semanticGroupBy() []discord.StringSelectMenuOption {
 	}
 }
 
+// isOption reports whether a grouping is among the options offered.
+//
+// Compared as parsed values, not as strings. ToString always writes three
+// fields, while the single-axis options are written with two — "single;user",
+// not "single;user;false" — so comparing the text claimed that no single
+// grouping was ever on offer.
 func isOption(selected MetricType, options []discord.StringSelectMenuOption) bool {
 	for _, option := range options {
-		if option.Value == selected.ToString() {
+		if GetMetricType(option.Value) == selected {
 			return true
 		}
 	}
