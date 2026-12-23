@@ -1,4 +1,4 @@
-FROM chromedp/headless-shell:160.0.8171.0
+FROM chromedp/headless-shell:160.0.8195.45
 
 # fonts-noto-color-emoji: the base image ships only DejaVu, which has no emoji
 # coverage, so unicode emoji in chart axis labels rendered as tofu boxes. Custom
