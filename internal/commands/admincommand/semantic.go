@@ -94,7 +94,7 @@ func semanticStatusComponents() []discord.LayoutComponent {
 
 	rows = append(rows, discord.SeparatorComponent{}, backfillStatusRow())
 
-	buttons := []discord.InteractiveComponent{
+	buttons := []discord.ActionRowSubComponent{
 		discord.ButtonComponent{
 			Style:    discord.ButtonStyleSecondary,
 			Label:    "Refresh",
@@ -125,7 +125,7 @@ func semanticBackfillComponents() []discord.LayoutComponent {
 	rows := []discord.ContainerSubComponent{
 		discord.TextDisplayComponent{Content: header},
 		backfillStatusRow(),
-		discord.ActionRowComponent{Components: []discord.InteractiveComponent{
+		discord.ActionRowComponent{Components: []discord.ActionRowSubComponent{
 			discord.ButtonComponent{
 				Style:    discord.ButtonStyleSecondary,
 				Label:    "Refresh",
@@ -230,7 +230,7 @@ func semanticListComponents(payload string) []discord.LayoutComponent {
 	}
 
 	if totalPages > 1 {
-		var navButtons []discord.InteractiveComponent
+		var navButtons []discord.ActionRowSubComponent
 		if page > 1 {
 			navButtons = append(navButtons,
 				discord.ButtonComponent{Style: discord.ButtonStyleSecondary, Label: "⏮ First", CustomID: "admin_semantic_page_first"},

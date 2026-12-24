@@ -42,7 +42,7 @@ func messagesStatusComponents() []discord.LayoutComponent {
 		syncStatusRow(),
 	}
 
-	buttons := []discord.InteractiveComponent{
+	buttons := []discord.ActionRowSubComponent{
 		discord.ButtonComponent{
 			Style:    discord.ButtonStyleSecondary,
 			Label:    "Refresh",
@@ -72,7 +72,7 @@ func messagesSyncComponents(client *bot.Client) []discord.LayoutComponent {
 	rows := []discord.ContainerSubComponent{
 		discord.TextDisplayComponent{Content: header},
 		syncStatusRow(),
-		discord.ActionRowComponent{Components: []discord.InteractiveComponent{
+		discord.ActionRowComponent{Components: []discord.ActionRowSubComponent{
 			discord.ButtonComponent{
 				Style:    discord.ButtonStyleSecondary,
 				Label:    "Refresh",

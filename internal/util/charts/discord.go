@@ -56,7 +56,7 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 			Content: "Required Settings",
 		},
 		discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.StringSelectMenuComponent{
 					CustomID:    "chart_type",
 					Placeholder: "Select chart type",
@@ -65,7 +65,7 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 			},
 		},
 		discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.StringSelectMenuComponent{
 					CustomID:    "metric_type",
 					Placeholder: "Choose a metric to chart...",
@@ -90,7 +90,7 @@ func (c *ChartTracker) BuildComponents(errors map[string][]discord.LayoutCompone
 	components = append(components, c.getOptionalSettings()...)
 
 	components = append(components, discord.ActionRowComponent{
-		Components: []discord.InteractiveComponent{
+		Components: []discord.ActionRowSubComponent{
 			discord.ButtonComponent{
 				Label:    "Submit",
 				Style:    discord.ButtonStylePrimary,
@@ -138,33 +138,18 @@ func (c *ChartTracker) metricOptions() []discord.StringSelectMenuOption {
 // that does not offer it, because nothing says why. With no metric chosen yet
 // every type is offered, and the selection is re-checked once there is one.
 func (c *ChartTracker) chartTypeOptions() []discord.StringSelectMenuOption {
-	types := []struct {
-		label, value, description string
-		kind                      ChartType
-	}{
-		{"Pie", "pie", "Shares of a total", PieChart},
-		{"Graph", "graph", "A value over a sequence", LineChart},
-		{"Histogram", "histogram", "Compare values side by side", BarChart},
-		{"Sunburst", "sunburst", "Shares of a total, nested", SunburstChart},
-		{"Heatmap", "heatmap", "Two groupings against each other", HeatmapChart},
-		{"River", "themeriver", "How a mix shifted over time", ThemeRiverChart},
-		{"Radar", "radar", "Compare a few subjects on shared axes", RadarChart},
-		{"Scatter", "scatter", "Messages placed by what they are about", ScatterChart},
-		{"Network", "network", "Who resembles whom, as a web", NetworkChart},
-	}
-
 	var options []discord.StringSelectMenuOption
 	var offered []ChartType
-	for _, t := range types {
-		if (c.Metric != MetricType{}) && !compatible(t.kind, c.Metric) {
+	for _, entry := range chartCatalog {
+		if (c.Metric != MetricType{}) && !compatible(entry.Type, c.Metric) {
 			continue
 		}
-		offered = append(offered, t.kind)
+		offered = append(offered, entry.Type)
 		options = append(options, discord.StringSelectMenuOption{
-			Label:       t.label,
-			Value:       t.value,
-			Description: t.description,
-			Default:     c.ChartType == t.kind,
+			Label:       entry.Name,
+			Value:       entry.Value,
+			Description: entry.Description,
+			Default:     c.ChartType == entry.Type,
 		})
 	}
 	if c.ChartType != "" && !slices.Contains(offered, c.ChartType) {
@@ -202,7 +187,7 @@ func (c *ChartTracker) getOptionalSettings() []discord.LayoutComponent {
 			Content: "Optional Settings",
 		},
 		discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.UserSelectMenuComponent{
 					CustomID:      "user_select",
 					Placeholder:   "Select users for the chart",
@@ -212,7 +197,7 @@ func (c *ChartTracker) getOptionalSettings() []discord.LayoutComponent {
 			},
 		},
 		discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.ChannelSelectMenuComponent{
 					CustomID:      "channel_select",
 					Placeholder:   "Select channels for the chart",
@@ -231,7 +216,7 @@ func (c *ChartTracker) getOptionalSettings() []discord.LayoutComponent {
 func (c *ChartTracker) getDate() []discord.LayoutComponent {
 	return []discord.LayoutComponent{
 		discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.StringSelectMenuComponent{
 					CustomID:    "date_range_select",
 					Placeholder: "Select a Date Range",
@@ -305,6 +290,8 @@ func (c *ChartTracker) getGroupBy() *discord.ActionRowComponent {
 	case BarChart:
 		fallthrough
 	case LineChart:
+		fallthrough
+	case WordCloudChart:
 		options = c.getSingleGroupBy()
 		// The grouping outlives the metric it was chosen for. Picking "Reaction
 		// Count" grouped by Emoji and then switching to "Message Count" left
@@ -323,6 +310,8 @@ func (c *ChartTracker) getGroupBy() *discord.ActionRowComponent {
 		fallthrough
 	case NetworkChart:
 		fallthrough
+	case SankeyChart:
+		fallthrough
 	case HeatmapChart:
 		options = c.getMultiGroupBy()
 		if !isOption(c.GroupBy, options) {
@@ -334,7 +323,7 @@ func (c *ChartTracker) getGroupBy() *discord.ActionRowComponent {
 	}
 
 	return &discord.ActionRowComponent{
-		Components: []discord.InteractiveComponent{
+		Components: []discord.ActionRowSubComponent{
 			discord.StringSelectMenuComponent{
 				CustomID:    "group_by",
 				Placeholder: "Group chart data by...",
@@ -415,6 +404,19 @@ func (c *ChartTracker) getSingleGroupBy() []discord.StringSelectMenuOption {
 				Default:     c.GroupBy == MetricType{Category: "single", Metric: "reaction"},
 			})
 		}
+		// Words, for the message count alone. The value of the word grouping is
+		// how many messages contain the word (see words.go), which answers
+		// "Message Count by Word" and nothing else: an average message length
+		// per word is a number about the messages a word happens to appear in,
+		// and a per-day rate of a word is the same count divided by a constant.
+		if c.Metric == (MetricType{Category: "message", Metric: "count"}) {
+			options = append(options, discord.StringSelectMenuOption{
+				Label:       "Word",
+				Value:       "single;word",
+				Description: "Group results by the words used",
+				Default:     c.GroupBy == wordGrouping,
+			})
+		}
 		return options
 	default:
 		return []discord.StringSelectMenuOption{}
@@ -440,21 +442,40 @@ func (c *ChartTracker) getMultiGroupBy() []discord.StringSelectMenuOption {
 		if c.Metric.Category != "mood" && c.Metric.Category != "semantic" {
 			return nil
 		}
+	case SankeyChart:
+		// A flow needs two sides that are different things. The similarity
+		// matrices put the same set of subjects on both axes, and a sankey
+		// identifies a node by its name, so the same subject on both sides is
+		// one node with an edge to itself — a cycle, which the layout cannot
+		// resolve and draws as nothing. The message projection has no
+		// categories at all.
+		if c.Metric.Category == "semantic" {
+			return nil
+		}
 	}
 
 	switch c.Metric.Category {
 	case "message":
-		c.GroupBy = MetricType{Category: "channel", Metric: "user", MultiAxes: true}
-		return []discord.StringSelectMenuOption{
-			{
-				Label:       "Channel & User",
-				Value:       "channel;user;true",
-				Description: "Group results by channel and user (author)",
-				Default:     true,
-			},
+		byChannel := discord.StringSelectMenuOption{
+			Label:       "Channel & User",
+			Value:       "channel;user;true",
+			Description: "Group results by channel and user (author)",
 		}
+		if c.ChartType == SankeyChart {
+			// A sankey can carry a third stage, so this is a real choice here
+			// and the menu cannot pin it.
+			byChannel.Default = c.GroupBy == MetricType{Category: "channel", Metric: "user", MultiAxes: true}
+			return []discord.StringSelectMenuOption{
+				byChannel,
+				c.flowOption("hour_channel_user",
+					"When the day's messages arrive, where, and from whom"),
+			}
+		}
+		c.GroupBy = MetricType{Category: "channel", Metric: "user", MultiAxes: true}
+		byChannel.Default = true
+		return []discord.StringSelectMenuOption{byChannel}
 	case "reaction":
-		return []discord.StringSelectMenuOption{
+		options := []discord.StringSelectMenuOption{
 			{
 				Label:       "Reaction & User",
 				Value:       "reaction;user;true",
@@ -468,22 +489,51 @@ func (c *ChartTracker) getMultiGroupBy() []discord.StringSelectMenuOption {
 				Default:     c.GroupBy == MetricType{Category: "reaction", Metric: "channel", MultiAxes: true},
 			},
 		}
-	case "interaction":
-		c.GroupBy = MetricType{Category: "interaction", Metric: "user", MultiAxes: true}
-		return []discord.StringSelectMenuOption{
-			{
-				Label:       "Bot & User",
-				Value:       "interaction;user;true",
-				Description: "Group results by bot and user (author)",
-				Default:     true,
-			},
+		if c.ChartType == SankeyChart {
+			options = append(options, c.flowOption("reaction_user_channel",
+				"Which emoji, pressed by whom, and where"))
 		}
+		return options
+	case "interaction":
+		byUser := discord.StringSelectMenuOption{
+			Label:       "Bot & User",
+			Value:       "interaction;user;true",
+			Description: "Group results by bot and user (author)",
+		}
+		if c.ChartType == SankeyChart {
+			byUser.Default = c.GroupBy == MetricType{Category: "interaction", Metric: "user", MultiAxes: true}
+			return []discord.StringSelectMenuOption{
+				byUser,
+				c.flowOption("bot_user_channel",
+					"Which bot, invoked by whom, and in which channel"),
+			}
+		}
+		c.GroupBy = MetricType{Category: "interaction", Metric: "user", MultiAxes: true}
+		byUser.Default = true
+		return []discord.StringSelectMenuOption{byUser}
 	case "mood":
 		return c.moodGroupBy()
 	case "semantic":
 		return c.semanticGroupBy()
 	default:
 		return []discord.StringSelectMenuOption{}
+	}
+}
+
+// flowOption builds the menu entry for a multi-stage grouping.
+//
+// Only a sankey is offered these, and every caller guards on that: three
+// columns of categories is what a sankey is, and the other two-axis charts have
+// exactly two axes to put them on. The label is the chain itself, as the chart
+// heading will also name it, so the menu and the picture cannot disagree about
+// which way the flow runs.
+func (c *ChartTracker) flowOption(chain, description string) discord.StringSelectMenuOption {
+	group := MetricType{Category: flowCategory, Metric: chain, MultiAxes: true}
+	return discord.StringSelectMenuOption{
+		Label:       group.groupLabel(),
+		Value:       group.ToString(),
+		Description: description,
+		Default:     c.GroupBy == group,
 	}
 }
 
@@ -513,6 +563,21 @@ func (c *ChartTracker) moodGroupBy() []discord.StringSelectMenuOption {
 		return []discord.StringSelectMenuOption{byDate}
 	case RadarChart:
 		return []discord.StringSelectMenuOption{byUser, byChannel}
+	case SankeyChart:
+		// Not by date: every bucket on a time axis becomes a node, and sixty
+		// nodes stacked down one side of a sankey are a column of hairlines.
+		// The river already draws that grouping, and draws it properly.
+		//
+		// The two flows put the emotion last, where the two-axis groupings put
+		// it first. An emotion is not a thing a channel or an hour divides
+		// into; it is what a person brought with them, so it belongs at the end
+		// of the chain rather than the start.
+		return []discord.StringSelectMenuOption{byUser, byChannel, byHour,
+			c.flowOption("channel_user_mood",
+				"Which channels carry which people, and in what mood"),
+			c.flowOption("hour_channel_mood",
+				"What hour reaches which channel, and in what mood"),
+		}
 	default:
 		return []discord.StringSelectMenuOption{byUser, byChannel, byHour, byDate}
 	}

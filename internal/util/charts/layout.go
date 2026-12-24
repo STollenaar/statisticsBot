@@ -91,6 +91,23 @@ func cartesianGrid(withLegend bool) charts.GlobalOpts {
 	})
 }
 
+// namedAxisGrid is the plotting area for a chart whose axes carry names rather
+// than tick labels.
+//
+// ContainLabel measures to the outside of the labels, and an axis name is not
+// one: with the ticks unlabelled the plot ran to within a few pixels of the
+// bottom edge and "component 1", drawn below it, was cut in half. The extra
+// bottom margin is the room that name needs.
+func namedAxisGrid() charts.GlobalOpts {
+	return charts.WithGridOpts(opts.Grid{
+		Left:         "5%",
+		Right:        "5%",
+		Bottom:       "8%",
+		Top:          "24%",
+		ContainLabel: opts.Bool(true),
+	})
+}
+
 // topLegend is the legend for the charts whose series are only distinguishable
 // by colour. Width keeps it inside the canvas, where ECharts wraps it onto a
 // second row instead of running the last entries off the edge.
@@ -177,6 +194,12 @@ func shortenLabels(data []*ChartData) []*ChartData {
 		if _, isEmoji := emojiDataURI(row.YLabel); !isEmoji {
 			row.YLabel = shorten(row.YLabel)
 		}
+		// The third stage of a flow grouping, empty everywhere else. shorten
+		// leaves an empty label empty, so this costs the other groupings
+		// nothing.
+		if _, isEmoji := emojiDataURI(row.ZLabel); !isEmoji {
+			row.ZLabel = shorten(row.ZLabel)
+		}
 		out[i] = &row
 	}
 	return out
@@ -228,8 +251,14 @@ func truncated(kept, total int, noun string) string {
 	return fmt.Sprintf("%d of %d %s", kept, total, noun)
 }
 
-// subtitle joins the truncation notes that apply, dropping the empty ones.
-func subtitle(notes ...string) string {
+// showing turns one or more truncation notes into the clause that announces
+// them: "showing 6 of 64 subjects, 8 of 457 axes". Empty when nothing was cut.
+//
+// Separate from subtitle because the two cuts are announced by different
+// parts of the pipeline and only this one shares a verb: condense's note
+// ("by week") is a sentence of its own, while a chart that cut both of its
+// axes should not say "showing" twice.
+func showing(notes ...string) string {
 	var kept []string
 	for _, note := range notes {
 		if note != "" {
@@ -240,4 +269,36 @@ func subtitle(notes ...string) string {
 		return ""
 	}
 	return "showing " + strings.Join(kept, ", ")
+}
+
+// subtitle joins the notes that apply, dropping the empty ones.
+//
+// Each note stands on its own — "by week", "showing 6 of 27 bands" — because
+// they come from two places that do not know about each other: condense cuts
+// the rows down before the chart type sees them, and several chart types cut
+// again while building. Joining them with a separator rather than a shared
+// prefix is what lets either side say nothing.
+func subtitle(notes ...string) string {
+	var kept []string
+	for _, note := range notes {
+		if note != "" {
+			kept = append(kept, note)
+		}
+	}
+	return strings.Join(kept, " · ")
+}
+
+// heatmapGrid is the plotting area for a heatmap.
+//
+// A heatmap carries its colour bar between the title and the plot — it is the
+// only chart here whose key is a gradient rather than a list of names — so the
+// plot starts lower than the other cartesian charts.
+func heatmapGrid() charts.GlobalOpts {
+	return charts.WithGridOpts(opts.Grid{
+		Left:         "4%",
+		Right:        "5%",
+		Bottom:       "4%",
+		Top:          "22%",
+		ContainLabel: opts.Bool(true),
+	})
 }

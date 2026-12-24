@@ -30,7 +30,18 @@ const (
 	// NetworkChart is a force-directed graph. Named "network" rather than "graph"
 	// because the form's existing wording already calls a line chart a "Graph".
 	NetworkChart ChartType = "network"
-	InvalidChart ChartType = "invalid"
+	// SankeyChart draws one grouping flowing into another: a band leaves each
+	// category on the left with a width proportional to its total and splits
+	// across the categories on the right. It suits the two-axis groupings where
+	// one side is plainly a source and the other a destination — who posts in
+	// which channel, which emotion arrives in which hour.
+	SankeyChart ChartType = "sankey"
+	// WordCloudChart sizes each category's name by its value and packs the
+	// names together. It carries no axis and no scale, so it is the weakest way
+	// to compare two numbers and the strongest way to show a few hundred of
+	// them at once — which is what the word grouping produces.
+	WordCloudChart ChartType = "wordcloud"
+	InvalidChart   ChartType = "invalid"
 )
 
 type MetricType struct {
@@ -50,6 +61,19 @@ type ChartData struct {
 	XLabel string  `json:"xLabel"`
 	YLabel string  `json:"yLabel"`
 	Value  float64 `json:"value"`
+
+	// Zaxes is a third grouping key, which only the flow groupings have — the
+	// multi-stage sankeys, where a row is one path across three columns rather
+	// than one cell of a grid. It is the third stage, because the two-axis
+	// groupings already read y into x: "Channel → User → Emotion" is y=channel,
+	// x=user, z=emotion.
+	//
+	// A third field rather than a slice of stages: every other chart type reads
+	// X and Y by name, and a slice would have made all of them index into it to
+	// find the two axes they already had. Empty for every grouping but a flow,
+	// which is how the rest of the package goes on ignoring it.
+	Zaxes  string `json:"zAxes,omitempty"`
+	ZLabel string `json:"zLabel,omitempty"`
 
 	// Point is the position on a chart whose axes are both continuous, which is
 	// only the semantic projection. Everywhere else the position comes from the
@@ -79,7 +103,16 @@ type ChartTracker struct {
 	DateRange       string     `json:"date"`
 	CustomDateRange DateRange  `json:"customDate"`
 	GroupBy         MetricType `json:"groupBy"`
+
+	// notes are things the data-gathering stage learned that belong under the
+	// chart's title: how much of a projection's variation its two axes carry,
+	// how large a sample it drew. Unexported, so the form's state travels
+	// without them; they are rebuilt with the data every time.
+	notes []string
 }
+
+// note records something for the chart's subtitle.
+func (c *ChartTracker) note(text string) { c.notes = append(c.notes, text) }
 
 func (c *ChartTracker) Marshal() string {
 	return fmt.Sprintf("%s|%s|%s|%s|%s", c.InteractionID, c.UserID, c.ChartType, strings.Join(c.Users, "-"), c.DateRange)
@@ -119,6 +152,10 @@ func GetChartType(in string) ChartType {
 		return ScatterChart
 	case "network":
 		return NetworkChart
+	case "sankey":
+		return SankeyChart
+	case "wordcloud":
+		return WordCloudChart
 	default:
 		return InvalidChart
 	}
@@ -162,11 +199,39 @@ func (m MetricType) Additive() bool {
 	}
 }
 
+// flowCategory is the category every multi-stage grouping is filed under. Its
+// Metric names the stages in the order they flow, joined by underscores
+// ("channel_user_mood"), which is what buildQuery, groupingAxes and groupLabel
+// each key off. One category rather than a stage count on MetricType, because
+// the select value a Discord menu sends back is three fields and no more.
+const flowCategory = "flow"
+
+// flow reports whether a grouping is a chain of stages rather than one or two
+// axes. Only a sankey offers these: a chain means "this flowed into that and
+// then into the other", which is the one thing a sankey says and no other chart
+// type here says at all.
+func (m MetricType) flow() bool { return m.Category == flowCategory }
+
+// flowStages names a flow grouping's stages in the order they flow, and
+// returns nothing for any other grouping.
+func (m MetricType) flowStages() []string {
+	if !m.flow() {
+		return nil
+	}
+	return strings.Split(m.Metric, "_")
+}
+
 // partOfWhole reports whether a chart type presents its values as shares of a
 // total.
+//
+// A sankey and a word cloud are in here for the same reason a pie is. A
+// sankey's bands are cut from the width of the node they leave, so the widths
+// are shares by construction; a word cloud has no scale at all, so the only
+// thing a word's size can be read against is the other words, which makes it a
+// share of their sum. Neither can show a mean without implying it adds up.
 func (t ChartType) partOfWhole() bool {
 	switch t {
-	case PieChart, SunburstChart, ThemeRiverChart:
+	case PieChart, SunburstChart, ThemeRiverChart, SankeyChart, WordCloudChart:
 		return true
 	default:
 		return false

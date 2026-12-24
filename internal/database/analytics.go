@@ -130,19 +130,29 @@ func GroupCentroids(guildID, group string, start, end time.Time, model string, s
 // the sample differs between renders of the same chart; for a cloud of points
 // that is immaterial, and it avoids pinning the result to whichever messages
 // happen to be newest.
+//
+// The sample is taken from a subquery rather than written at the end of the
+// filtered SELECT, because in DuckDB a USING SAMPLE written there is applied
+// before the WHERE clause, not after it. Asking for 1500 rows of one guild's
+// last year took 1500 rows of the whole table first and then filtered them,
+// which left 247 — a sixth of what every chart downstream was told it had, and
+// far less again once a user or channel filter was added. The subquery makes
+// the sample the last thing that happens.
 func SampleEmbeddings(guildID string, start, end time.Time, model string, limit int, scope Scope) ([]SampledEmbedding, error) {
 	if limit <= 0 || limit > maxAnalyticsRows {
 		limit = maxAnalyticsRows
 	}
 	query := fmt.Sprintf(`
-		SELECT m.id, COALESCE(m.author_id, ''), COALESCE(m.channel_id, ''),
-		       COALESCE(m.content, ''), m.date, e.embedding
-		FROM message_embeddings e
-		JOIN latest_messages m ON m.id = e.id
-		WHERE m.guild_id = ? AND e.model = ?
-		  AND m.date BETWEEN ? AND ?
-		  AND m.content IS NOT NULL AND m.content != ''%s
-		USING SAMPLE reservoir(%d ROWS)`, scope.Clause("m", ""), limit)
+		SELECT * FROM (
+			SELECT m.id, COALESCE(m.author_id, '') AS author_id,
+			       COALESCE(m.channel_id, '') AS channel_id,
+			       COALESCE(m.content, '') AS content, m.date, e.embedding
+			FROM message_embeddings e
+			JOIN latest_messages m ON m.id = e.id
+			WHERE m.guild_id = ? AND e.model = ?
+			  AND m.date BETWEEN ? AND ?
+			  AND m.content IS NOT NULL AND m.content != ''%s
+		) USING SAMPLE reservoir(%d ROWS)`, scope.Clause("m", ""), limit)
 
 	rows, err := duckdbClient.Query(query, guildID, model, start, end)
 	if err != nil {

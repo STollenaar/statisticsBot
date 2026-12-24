@@ -46,6 +46,12 @@ const (
 )
 
 func (c *ChartTracker) buildQuery(start, end time.Time) (query string, err error) {
+	// One message becomes one row per word it contains before anything is
+	// counted, so the word grouping needs its own query shape rather than a
+	// different select expression in this one. See words.go.
+	if c.GroupBy == wordGrouping {
+		return c.buildWordQuery(), nil
+	}
 
 	// Determine aggregation
 	var aggExpr string
@@ -106,6 +112,27 @@ func (c *ChartTracker) buildQuery(start, end time.Time) (query string, err error
 		selectExpr, groupField = "reaction AS yaxes, channel_id AS xaxes", "reaction, channel_id"
 	case MetricType{Category: "interaction", Metric: "user", MultiAxes: true}:
 		selectExpr, groupField = "author_id AS yaxes, interaction_author_id AS xaxes", "author_id, interaction_author_id"
+
+	// The flow groupings: three columns rather than two, in the order the
+	// stages flow. Each stage has to be something the one before it divides
+	// into, which is why these are chains of columns of a single row — one
+	// message was sent at an hour, in a channel, by a person, and that is a
+	// path rather than a pair.
+	case MetricType{Category: flowCategory, Metric: "hour_channel_user", MultiAxes: true}:
+		selectExpr, groupField = "strftime('%H', date) AS yaxes, channel_id AS xaxes, author_id AS zaxes",
+			"strftime('%H', date), channel_id, author_id"
+	case MetricType{Category: flowCategory, Metric: "reaction_user_channel", MultiAxes: true}:
+		selectExpr, groupField = "reaction AS yaxes, author_id AS xaxes, channel_id AS zaxes",
+			"reaction, author_id, channel_id"
+	case MetricType{Category: flowCategory, Metric: "bot_user_channel", MultiAxes: true}:
+		selectExpr, groupField = "author_id AS yaxes, interaction_author_id AS xaxes, channel_id AS zaxes",
+			"author_id, interaction_author_id, channel_id"
+	case MetricType{Category: flowCategory, Metric: "channel_user_mood", MultiAxes: true}:
+		selectExpr, groupField = "m.channel_id AS yaxes, m.author_id AS xaxes, mm.label AS zaxes",
+			"m.channel_id, m.author_id, mm.label"
+	case MetricType{Category: flowCategory, Metric: "hour_channel_mood", MultiAxes: true}:
+		selectExpr, groupField = "strftime('%H', m.date) AS yaxes, m.channel_id AS xaxes, mm.label AS zaxes",
+			"strftime('%H', m.date), m.channel_id, mm.label"
 	default:
 		selectExpr, groupField = "author_id", "author_id" // fallback
 	}

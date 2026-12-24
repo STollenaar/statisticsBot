@@ -10,6 +10,10 @@ import (
 )
 
 func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error) {
+	// Anything the last run had to say about its data does not apply to this
+	// one.
+	c.notes = nil
+
 	// Start tracking execution time
 	startTime := time.Now()
 
@@ -55,20 +59,25 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 	// and the ids that are left are people who have since left the guild, whom
 	// no amount of pre-loading would have covered.
 	names := util.NewNameResolver(client, c.GuildID)
-	xKind, yKind := c.GroupBy.axisKinds()
+	xKind, yKind, zKind := c.GroupBy.axisKinds()
 
 	var allData []*ChartData
 
 	// Track execution time for scanning the data
 	scanStartTime := time.Now()
 	for rs.Next() {
-		var xaxes, yaxes string
+		var xaxes, yaxes, zaxes string
 		var value float64
 
-		if !c.GroupBy.MultiAxes {
-			err = rs.Scan(&xaxes, &value)
-		} else {
+		switch {
+		case c.GroupBy.flow():
+			// A flow grouping selects a third column, in the order the stages
+			// flow. See buildQuery.
+			err = rs.Scan(&yaxes, &xaxes, &zaxes, &value)
+		case c.GroupBy.MultiAxes:
 			err = rs.Scan(&yaxes, &xaxes, &value)
+		default:
+			err = rs.Scan(&xaxes, &value)
 		}
 		if err != nil {
 			break
@@ -78,6 +87,8 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 			XLabel: label(names, xKind, xaxes),
 			Yaxes:  yaxes,
 			YLabel: label(names, yKind, yaxes),
+			Zaxes:  zaxes,
+			ZLabel: label(names, zKind, zaxes),
 			Value:  value,
 		})
 	}
@@ -85,25 +96,12 @@ func (c *ChartTracker) getData(client *bot.Client) (data []*ChartData, err error
 		slog.Debug("Data scanning execution time", slog.Duration("duration", time.Since(scanStartTime)))
 	}
 
-	// Process top 14 and "Other" category
-	if !c.GroupBy.MultiAxes &&
-		c.GroupBy.Metric != "date" && len(allData) > 14 {
-		topData := allData[:14]
-		otherValue := 0.0
-		for _, d := range allData[14:] {
-			otherValue += d.Value
-		}
-		topData = append(topData, &ChartData{
-			Xaxes:  "other",
-			XLabel: "Other",
-			Yaxes:  "other",
-			YLabel: "Other",
-			Value:  otherValue,
-		})
-		data = topData
-	} else {
-		data = allData
-	}
-
-	return
+	// Deliberately not cut down here. Which rows a chart can hold depends on
+	// the chart: a pie has room for ten slices and a heatmap for a hundred and
+	// forty cells, and a date axis must be coarsened rather than truncated.
+	// This used to keep the top fourteen of everything that was not a date,
+	// which left a pie of 365 daily wedges untouched and a heatmap missing
+	// most of its columns. See condense.go, which runs with the chart type in
+	// hand.
+	return allData, nil
 }

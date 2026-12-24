@@ -124,7 +124,7 @@ func TestQueriesExecute(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &ChartTracker{GuildID: testGuild, Metric: tc.metric, GroupBy: tc.groupBy, DateRange: "30d"}
-			data, err := c.getDebugData()
+			data, err := c.getData(nil)
 			if err != nil {
 				t.Fatalf("query failed: %v", err)
 			}
@@ -165,22 +165,55 @@ func TestSemanticData(t *testing.T) {
 		}
 	})
 
+	// The scatter's series are topics, found by clustering the same vectors
+	// the projection is of. They used to be channels, which is a property of
+	// the message the projection knows nothing about, so the colours and the
+	// arrangement disagreed and the chart read as a cloud of unrelated dots.
 	t.Run("topic scatter", func(t *testing.T) {
 		data := semanticRows(t, "cluster", MetricType{"semantic", "message", true})
-		byChannel := map[string][]float64{}
+
+		// seed() writes two separated directions, one per channel, and gives
+		// the messages alternating ids, so a message's number says which
+		// direction it was drawn from.
+		direction := func(id string) int {
+			var n int
+			fmt.Sscanf(id, "m%d", &n)
+			return n % 2
+		}
+
+		byTopic := map[string][]*ChartData{}
+		var byDirection [2][]float64
 		for _, d := range data {
 			if d.Point == nil {
 				t.Fatal("scatter row has no projected point")
 			}
-			byChannel[d.Xaxes] = append(byChannel[d.Xaxes], d.Point.X)
+			byTopic[d.XLabel] = append(byTopic[d.XLabel], d)
+			byDirection[direction(d.Yaxes)] = append(byDirection[direction(d.Yaxes)], d.Point.X)
 		}
-		if len(byChannel) != 2 {
-			t.Fatalf("expected points from 2 channels, got %d", len(byChannel))
+
+		if len(byTopic) != topicClusters {
+			t.Errorf("got %d topics, want %d", len(byTopic), topicClusters)
 		}
-		// The channels are separated in the source space, so the leading
-		// component has to separate them too.
-		if a, b := avg(byChannel["111"]), avg(byChannel["222"]); math.Abs(a-b) < 0.5 {
-			t.Errorf("projection did not separate the channels: %.3f vs %.3f", a, b)
+		for topic, rows := range byTopic {
+			if topic == "" {
+				t.Error("a topic has no name")
+			}
+			var counts [2]int
+			for _, d := range rows {
+				counts[direction(d.Yaxes)]++
+			}
+			// The two directions are far enough apart that no cluster should
+			// straddle them: a cluster that does means the colours are not
+			// following the arrangement, which is the whole point.
+			if minor := min(counts[0], counts[1]); minor*10 > len(rows) {
+				t.Errorf("topic %q mixes the two seeded subjects: %v", topic, counts)
+			}
+		}
+
+		// And the leading component has to separate them too, or the clusters
+		// would be coloured correctly and drawn on top of each other.
+		if a, b := avg(byDirection[0]), avg(byDirection[1]); math.Abs(a-b) < 0.5 {
+			t.Errorf("projection did not separate the subjects: %.3f vs %.3f", a, b)
 		}
 	})
 
@@ -423,8 +456,57 @@ func content(t *testing.T, c *ChartTracker, kind ChartType, data []*ChartData) s
 // ECharts received a malformed option and the snapshot came back blank with the
 // error visible only inside the browser.
 func TestHeatmapDegenerateData(t *testing.T) {
-	if got := normalizeLog(10, 10, 10); math.IsNaN(got) {
-		t.Error("normalizeLog returned NaN for a zero range")
+	// Every input a cosine similarity can produce, scaled to -100..100, plus
+	// the degenerate ranges. None of them may give NaN: go-echarts drops a NaN
+	// when marshalling, so ECharts receives a malformed option and draws
+	// nothing at all, with the error only in the browser console.
+	for _, tc := range []struct{ value, min, max float64 }{
+		{10, 10, 10},      // no range at all
+		{100, -2.85, 100}, // a pair of channels that talk about opposite things
+		{-2.85, -2.85, 100},
+		{-100, -100, 100},
+		{0, -100, 0},
+		{50, 0, 100},
+	} {
+		got := normalizeLog(tc.value, tc.min, tc.max)
+		if math.IsNaN(got) || math.IsInf(got, 0) {
+			t.Errorf("normalizeLog(%v, %v, %v) = %v", tc.value, tc.min, tc.max, got)
+		}
+		if got < 0 || got > 1 {
+			t.Errorf("normalizeLog(%v, %v, %v) = %v, outside 0..1",
+				tc.value, tc.min, tc.max, got)
+		}
+	}
+	// The smallest value sits at the bottom of the scale and the largest at the
+	// top, whatever the signs.
+	if got := normalizeLog(-2.85, -2.85, 100); got != 0 {
+		t.Errorf("the minimum mapped to %v, want 0", got)
+	}
+	if got := normalizeLog(100, -2.85, 100); math.Abs(got-1) > 1e-9 {
+		t.Errorf("the maximum mapped to %v, want 1", got)
+	}
+
+	// And through the whole renderer: a similarity matrix with a negative cell
+	// used to serialize cells with no value in them.
+	negative := []*ChartData{
+		{Xaxes: "a", Yaxes: "a", XLabel: "a", YLabel: "a", Value: 100},
+		{Xaxes: "a", Yaxes: "b", XLabel: "a", YLabel: "b", Value: -2.85},
+		{Xaxes: "b", Yaxes: "a", XLabel: "b", YLabel: "a", Value: -2.85},
+		{Xaxes: "b", Yaxes: "b", XLabel: "b", YLabel: "b", Value: 100},
+	}
+	cells, _, _, _, _ := genHeatMap(negative)
+	if len(cells) != 4 {
+		t.Fatalf("got %d cells, want 4", len(cells))
+	}
+	for _, cell := range cells {
+		values, ok := cell.Value.([3]any)
+		if !ok {
+			t.Fatalf("unexpected cell shape %T", cell.Value)
+		}
+		v, ok := values[2].(float64)
+		if !ok || math.IsNaN(v) {
+			t.Errorf("cell %v has no usable value", values)
+		}
 	}
 	c := &ChartTracker{Metric: MetricType{Category: "mood", Metric: "count"}}
 	uniform := []*ChartData{
@@ -435,7 +517,7 @@ func TestHeatmapDegenerateData(t *testing.T) {
 		t.Error("heatmap option contains NaN")
 	}
 	// And an empty result set must not panic on element zero.
-	if _, _, _, _ = genHeatMap(nil); false {
+	if _, _, _, _, _ = genHeatMap(nil); false {
 		t.Fatal("unreachable")
 	}
 	content(t, c, HeatmapChart, nil)
@@ -460,7 +542,11 @@ func TestVectorMath(t *testing.T) {
 	for i := range 20 {
 		line = append(line, []float32{float32(i), 0, 0})
 	}
-	pts := projectTo2D(line)
+	pts, explained := projectTo2D(line)
+	// The points lie on a line, so one component accounts for all of them.
+	if explained < 0.999 {
+		t.Errorf("two axes carry %.3f of the spread of collinear points, want all of it", explained)
+	}
 	ascending, descending := true, true
 	for i := 1; i < len(pts); i++ {
 		if pts[i].X <= pts[i-1].X {
@@ -531,7 +617,7 @@ func barWithEmoji(t *testing.T) []byte {
 	return c.generateBarChart([]*ChartData{
 		{Xaxes: "pepega", XLabel: "pepega", Value: 42},
 		{Xaxes: "alice", XLabel: "alice", Value: 17},
-	}, "test").RenderContent()
+	}, "test", nil).RenderContent()
 }
 
 func TestEmojiOptionIsWellFormed(t *testing.T) {
@@ -556,7 +642,7 @@ func TestEmojiOptionIsWellFormed(t *testing.T) {
 
 	// A chart with no custom emoji must not carry injected JavaScript.
 	c := &ChartTracker{ChartType: BarChart, Metric: MetricType{Category: "message", Metric: "count"}}
-	plain := string(c.generateBarChart([]*ChartData{{XLabel: "bob", Value: 1}}, "t").RenderContent())
+	plain := string(c.generateBarChart([]*ChartData{{XLabel: "bob", Value: 1}}, "t", nil).RenderContent())
 	if strings.Contains(plain, "setOption({xAxis") {
 		t.Error("injected emoji JS into a chart with no custom emoji")
 	}
@@ -623,7 +709,17 @@ func TestEmojiActuallyPaints(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "chart.png")
 	html := barWithEmoji(t)
 	snapshot(t, func() error { return render.MakeChartSnapshot(html, out) })
-	f, err := os.Open(out)
+	magenta, w, h := magentaPixels(t, out)
+	t.Logf("screenshot %dx%d, magenta pixels: %d", w, h, magenta)
+	if magenta == 0 {
+		t.Error("emoji image did not paint into the screenshot")
+	}
+}
+
+// magentaPixels counts the pixels a magentaPNG emoji painted.
+func magentaPixels(t *testing.T, path string) (magenta, w, h int) {
+	t.Helper()
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +729,6 @@ func TestEmojiActuallyPaints(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := img.Bounds()
-	var magenta int
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			r, g, bl, a := img.At(x, y).RGBA()
@@ -642,9 +737,84 @@ func TestEmojiActuallyPaints(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("screenshot %dx%d, magenta pixels: %d", b.Dx(), b.Dy(), magenta)
+	return magenta, b.Dx(), b.Dy()
+}
+
+// cloudWithEmoji is a word cloud of one custom emoji and one ordinary name.
+func cloudWithEmoji(t *testing.T) *ChartTracker {
+	t.Helper()
+	database.CustomEmojiCache["pepega"] = magentaPNG(t)
+	t.Cleanup(func() { delete(database.CustomEmojiCache, "pepega") })
+
+	return &ChartTracker{
+		ChartType: WordCloudChart,
+		Metric:    MetricType{Category: "reaction", Metric: "count"},
+		GroupBy:   MetricType{Category: "single", Metric: "reaction"},
+	}
+}
+
+// cloudData is the rows cloudWithEmoji draws.
+func cloudData() []*ChartData {
+	return []*ChartData{
+		{Xaxes: "pepega", XLabel: "pepega", Value: 42},
+		{Xaxes: "alice", XLabel: "alice", Value: 17},
+	}
+}
+
+// The word cloud plugin has no formatter to hang a rich-text image off, so the
+// emoji are laid out as a placeholder and painted over afterwards. Both halves
+// have to reach the page for either to be any use.
+func TestWordCloudEmojiOptionIsWellFormed(t *testing.T) {
+	c := cloudWithEmoji(t)
+	html := string(c.generateWordCloudChart(cloudData(), "test", nil).RenderContent())
+
+	if strings.Contains(html, `"pepega"`) {
+		t.Error("the emoji was laid out under its own name: the plugin reserves a box the shape of the word")
+	}
+	for _, want := range []string{
+		`"` + wordCloudEmojiPlaceholder + `"`, `"alice"`,
+		"data:image/png;base64,iVBORw0KGgo",
+		"getItemGraphicEl", "echarts.graphic.Image",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("generated page missing %q", want)
+		}
+	}
+	if strings.Contains(html, "__f__") {
+		t.Error("raw-JS markers survived rendering")
+	}
+	if strings.Contains(html, "%MY_ECHARTS%") {
+		t.Error("instance placeholder was not substituted")
+	}
+
+	// The same name in a cloud of words rather than of emoji. A guild emoji
+	// named after an ordinary word must not turn that word into a picture, for
+	// the same reason an emoji called ":10:" must not turn hour 10 of a heatmap
+	// into one.
+	words := &ChartTracker{
+		ChartType: WordCloudChart,
+		Metric:    MetricType{Category: "message", Metric: "count"},
+		GroupBy:   wordGrouping,
+	}
+	plain := string(words.generateWordCloudChart(cloudData(), "test", nil).RenderContent())
+	if !strings.Contains(plain, `"pepega"`) || strings.Contains(plain, wordCloudEmojiPlaceholder) {
+		t.Error("drew an emoji image in a cloud of words")
+	}
+}
+
+// The screenshot is taken as soon as the chart div is visible. A word cloud is
+// laid out in a timer that has not run by then, and the emoji are painted later
+// still, once their images have decoded. This asserts they win that race, which
+// no amount of reading the generated page can show.
+func TestWordCloudEmojiActuallyPaints(t *testing.T) {
+	c := cloudWithEmoji(t)
+	out := filepath.Join(t.TempDir(), "cloud.png")
+	html := c.generateWordCloudChart(cloudData(), "test", nil).RenderContent()
+	snapshot(t, func() error { return render.MakeChartSnapshot(html, out) })
+	magenta, w, h := magentaPixels(t, out)
+	t.Logf("screenshot %dx%d, magenta pixels: %d", w, h, magenta)
 	if magenta == 0 {
-		t.Error("emoji image did not paint into the screenshot")
+		t.Error("emoji image did not paint over its placeholder")
 	}
 }
 
@@ -678,13 +848,7 @@ func TestChartsRenderToImage(t *testing.T) {
 				GuildID: testGuild, ChartType: tc.chart,
 				Metric: tc.metric, GroupBy: tc.groupBy, DateRange: "30d",
 			}
-			var data []*ChartData
-			var err error
-			if tc.metric.Category == "semantic" {
-				data, err = c.semanticData(nil)
-			} else {
-				data, err = c.getDebugData()
-			}
+			data, err := c.getData(nil)
 			if err != nil {
 				t.Fatalf("building data: %v", err)
 			}
@@ -825,6 +989,53 @@ func TestChartFitsCanvas(t *testing.T) {
 		year = append(year, &ChartData{Xaxes: day, XLabel: day, Value: float64(d % 40)})
 	}
 
+	// Every hour of the day against every emotion: the tallest heatmap the
+	// form can produce, since an axis of hours is kept whole rather than cut
+	// down to the ten busiest.
+	hours := []*ChartData{}
+	for hour := range 24 {
+		for _, emotion := range longLabels()[:8] {
+			hours = append(hours, &ChartData{
+				Xaxes:  emotion.Xaxes,
+				XLabel: emotion.XLabel,
+				Yaxes:  fmt.Sprintf("%02d", hour),
+				YLabel: fmt.Sprintf("%02d", hour),
+				Value:  emotion.Value + float64(hour),
+			})
+		}
+	}
+
+	// Ten channels flowing into ten people, all of them named at length: the
+	// widest a sankey gets, and the layout that has to leave room for a column
+	// of names on each side.
+	flow := []*ChartData{}
+	for i, channel := range longLabels()[:10] {
+		for j, user := range longLabels()[:10] {
+			flow = append(flow, &ChartData{
+				Yaxes: "c" + channel.Xaxes, YLabel: "#" + channel.XLabel,
+				Xaxes: "u" + user.Xaxes, XLabel: user.XLabel,
+				Value: float64(100 - i*7 - j*3),
+			})
+		}
+	}
+
+	// The same at three columns: hours into channels into people, with a column
+	// of names in the middle that ECharts draws over the bands leaving it. More
+	// of each stage than the caps allow, so the picture is the full one.
+	deepFlow := []*ChartData{}
+	for hour := range 12 {
+		for i, channel := range longLabels()[:8] {
+			for j, user := range longLabels()[:8] {
+				deepFlow = append(deepFlow, &ChartData{
+					Yaxes: fmt.Sprintf("%02d", hour), YLabel: fmt.Sprintf("%02d", hour),
+					Xaxes: "c" + channel.Xaxes, XLabel: "#" + channel.XLabel,
+					Zaxes: "u" + user.Xaxes, ZLabel: user.XLabel,
+					Value: float64(100 - hour*3 - i*5 - j*3),
+				})
+			}
+		}
+	}
+
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name  string
@@ -832,6 +1043,7 @@ func TestChartFitsCanvas(t *testing.T) {
 		data  []*ChartData
 	}{
 		{"bar", BarChart, longLabels()},
+		{"heatmap_hours", HeatmapChart, hours},
 		{"line", LineChart, longLabels()},
 		{"line_year", LineChart, year},
 		{"bar_year", BarChart, year},
@@ -841,6 +1053,9 @@ func TestChartFitsCanvas(t *testing.T) {
 		{"river", ThemeRiverChart, river},
 		{"radar", RadarChart, matrix},
 		{"network", NetworkChart, matrix},
+		{"sankey", SankeyChart, flow},
+		{"sankey_flow", SankeyChart, deepFlow},
+		{"wordcloud", WordCloudChart, longLabels()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &ChartTracker{

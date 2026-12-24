@@ -3,6 +3,7 @@ package charts
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -80,13 +81,7 @@ func TestOptionMatrix(t *testing.T) {
 					continue
 				}
 
-				var data []*ChartData
-				var err error
-				if c.Metric.Category == "semantic" {
-					data, err = c.semanticData(nil)
-				} else {
-					data, err = c.getDebugData()
-				}
+				data, err := c.getData(nil)
 				if err != nil {
 					t.Errorf("%-52s DATA ERROR: %v", name, err)
 					broken++
@@ -122,6 +117,12 @@ func TestOptionMatrix(t *testing.T) {
 		}
 	}
 	t.Logf("=== %d combinations offered, %d broken", offered, broken)
+
+	// The debug page enumerates the same menus separately. If the two counts
+	// drift, one of them is walking the form wrongly.
+	if n := len(Combinations()); n != offered {
+		t.Errorf("the form offers %d combinations but Combinations() lists %d", offered, n)
+	}
 }
 
 // Switching the metric must not leave a grouping behind that belongs to the old
@@ -171,7 +172,7 @@ func TestEmptyRange(t *testing.T) {
 				Metric: GetMetricType(tc.metric), GroupBy: GetMetricType(tc.groupBy),
 				DateRange: "7d",
 			}
-			data, err := c.getDebugData()
+			data, err := c.getData(nil)
 			if err != nil {
 				t.Fatalf("data error: %v", err)
 			}
@@ -278,11 +279,6 @@ func TestEveryGroupingHasAxisKinds(t *testing.T) {
 			menu := row.Components[0].(discord.StringSelectMenuComponent)
 			for _, option := range menu.Options {
 				group := GetMetricType(option.Value)
-				// The embedding metrics build their rows in Go and label them
-				// there; everything else goes through getData's table.
-				if group.Category == "semantic" {
-					continue
-				}
 				if _, ok := groupingAxes[group]; !ok {
 					t.Errorf("grouping %q is offered but groupingAxes does not cover it", option.Value)
 				}
@@ -310,8 +306,14 @@ func TestDenseAxisInterval(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := string(chart.RenderContent())
-	if !strings.Contains(html, `"interval":24`) {
+	// A year is rolled up to weeks before it is drawn, so the stride is the
+	// one the weekly axis needs rather than the daily one; what this test is
+	// about is that whatever it is, it reaches ECharts as a number.
+	if !regexp.MustCompile(`"interval":[1-9][0-9]*`).MatchString(html) {
 		t.Error("dense axis did not get a numeric stride")
+	}
+	if !strings.Contains(html, "by week") {
+		t.Error("a year of days was not rolled up to weeks")
 	}
 	if strings.Contains(html, `"interval":"`) {
 		t.Error("interval reached the option as a string")
@@ -403,19 +405,23 @@ func TestTruncationIsAnnounced(t *testing.T) {
 	}
 
 	t.Run("radar names both caps", func(t *testing.T) {
-		_, series, note := genRadar(many)
+		_, series, note := genRadar(many, true)
 		if len(series) != radarSubjects {
 			t.Errorf("drew %d shapes, want %d", len(series), radarSubjects)
 		}
-		for _, want := range []string{"6 of 9 subjects", "8 of 12 axes"} {
+		for _, want := range []string{"showing 6 of 9 subjects", "8 of 12 axes"} {
 			if !strings.Contains(note, want) {
 				t.Errorf("subtitle %q does not mention %q", note, want)
 			}
 		}
+		// One verb for both cuts, not one each.
+		if strings.Count(note, "showing") != 1 {
+			t.Errorf("subtitle %q says showing more than once", note)
+		}
 	})
 
 	t.Run("heatmap names both axes", func(t *testing.T) {
-		_, x, y, note := genHeatMap(many)
+		_, x, y, _, note := genHeatMap(many)
 		if len(x) != 9 {
 			t.Errorf("kept %d columns, want all 9", len(x))
 		}
@@ -427,7 +433,7 @@ func TestTruncationIsAnnounced(t *testing.T) {
 		if strings.Contains(note, "columns") {
 			t.Errorf("subtitle %q claims columns were dropped, but all 9 fit", note)
 		}
-		if !strings.Contains(note, "10 of 12 rows") {
+		if !strings.Contains(note, "showing 10 of 12 rows") {
 			t.Errorf("subtitle %q does not say the rows were cut", note)
 		}
 	})
@@ -437,10 +443,10 @@ func TestTruncationIsAnnounced(t *testing.T) {
 			{XLabel: "ana", YLabel: "joy", Value: 1},
 			{XLabel: "ben", YLabel: "joy", Value: 2},
 		}
-		if _, _, note := genRadar(small); note != "" {
+		if _, _, note := genRadar(small, true); note != "" {
 			t.Errorf("subtitle %q on a chart that dropped nothing", note)
 		}
-		if _, _, _, note := genHeatMap(small); note != "" {
+		if _, _, _, _, note := genHeatMap(small); note != "" {
 			t.Errorf("subtitle %q on a heatmap that dropped nothing", note)
 		}
 	})
@@ -449,5 +455,212 @@ func TestTruncationIsAnnounced(t *testing.T) {
 	c := &ChartTracker{Metric: GetMetricType("mood;count")}
 	if html := content(t, c, RadarChart, many); !strings.Contains(html, "subtext") {
 		t.Error("the radar option carries no subtitle")
+	}
+}
+
+// A sankey node is identified by its name, so a name in two columns is one node
+// with a band arriving back in a column the flow has already left. ECharts
+// refuses to lay that out and draws nothing, so the collision has to be resolved
+// before it reaches the browser — and with three columns there are three pairs
+// of columns it can happen between.
+func TestSankeyHasNoSelfLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []*ChartData
+		// How many links survive once the shared name is given up by the later
+		// of the two columns holding it.
+		links int
+	}{
+		{
+			// "general" is both a channel and, improbably, someone's display
+			// name.
+			name: "two columns",
+			data: []*ChartData{
+				{Yaxes: "c1", YLabel: "general", Xaxes: "u1", XLabel: "general", Value: 10},
+				{Yaxes: "c1", YLabel: "general", Xaxes: "u2", XLabel: "ada", Value: 6},
+				{Yaxes: "c2", YLabel: "off-topic", Xaxes: "u1", XLabel: "general", Value: 4},
+				{Yaxes: "c2", YLabel: "off-topic", Xaxes: "u2", XLabel: "ada", Value: 2},
+			},
+			links: 2,
+		},
+		{
+			// The emotion at the end of the chain shares its name with an hour
+			// at the start of it, which is two columns apart rather than
+			// adjacent — still a band pointing back the way the flow came.
+			name: "first and last columns",
+			data: []*ChartData{
+				{YLabel: "09", XLabel: "general", ZLabel: "09", Value: 10},
+				{YLabel: "09", XLabel: "general", ZLabel: "joy", Value: 6},
+				{YLabel: "10", XLabel: "off-topic", ZLabel: "joy", Value: 4},
+			},
+			// Both paths through "09" the emotion are gone, leaving two gaps
+			// crossed by the two paths that end in joy.
+			links: 4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes, links, note := genSankey(tc.data)
+			for _, link := range links {
+				if link.Source == link.Target {
+					t.Errorf("link from %v to itself", link.Source)
+				}
+			}
+			names := map[string]int{}
+			for _, node := range nodes {
+				names[node.Name]++
+			}
+			for name, n := range names {
+				if n > 1 {
+					t.Errorf("node %q appears %d times", name, n)
+				}
+			}
+			if len(links) != tc.links {
+				t.Errorf("kept %d links, want the %d that do not touch the shared name",
+					len(links), tc.links)
+			}
+			if !strings.Contains(note, "more than one column") {
+				t.Errorf("note is %q, want it to say a name was dropped", note)
+			}
+		})
+	}
+}
+
+// Both sides are capped, and a node that nothing flows through is not drawn.
+func TestSankeyCapsEachSide(t *testing.T) {
+	var data []*ChartData
+	for channel := range sankeyNodes + 5 {
+		for user := range sankeyNodes + 5 {
+			data = append(data, &ChartData{
+				Yaxes:  fmt.Sprintf("c%d", channel),
+				YLabel: fmt.Sprintf("channel %d", channel),
+				Xaxes:  fmt.Sprintf("u%d", user),
+				XLabel: fmt.Sprintf("user %d", user),
+				Value:  float64((sankeyNodes+5-channel)*10 + (sankeyNodes + 5 - user)),
+			})
+		}
+	}
+
+	nodes, links, note := genSankey(data)
+	if len(nodes) != 2*sankeyNodes {
+		t.Errorf("drew %d nodes, want %d a side", len(nodes), sankeyNodes)
+	}
+	if len(links) != sankeyNodes*sankeyNodes {
+		t.Errorf("drew %d links, want %d", len(links), sankeyNodes*sankeyNodes)
+	}
+	for _, want := range []string{"10 of 15 sources", "10 of 15 destinations"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note is %q, want it to say %q", note, want)
+		}
+	}
+}
+
+// A third column is capped harder than the first, pinned to its own depth, and
+// announced in the subtitle as what it is: somewhere the flow passes through.
+func TestSankeyCapsEachStageOfAFlow(t *testing.T) {
+	const wide = sankeyNodes + 5
+	var data []*ChartData
+	for hour := range wide {
+		for channel := range wide {
+			for user := range wide {
+				data = append(data, &ChartData{
+					YLabel: fmt.Sprintf("%02d", hour),
+					XLabel: fmt.Sprintf("channel %d", channel),
+					ZLabel: fmt.Sprintf("user %d", user),
+					Value:  float64((wide-hour)*100 + (wide-channel)*10 + (wide - user)),
+				})
+			}
+		}
+	}
+
+	nodes, links, note := genSankey(data)
+
+	// Every path crosses both gaps, so each column keeps everything it was
+	// allowed and nothing is left unused.
+	wantNodes := sankeyNodes + 2*sankeyStageNodes
+	if len(nodes) != wantNodes {
+		t.Errorf("drew %d nodes, want %d: %d then %d then %d",
+			len(nodes), wantNodes, sankeyNodes, sankeyStageNodes, sankeyStageNodes)
+	}
+	wantLinks := sankeyNodes*sankeyStageNodes + sankeyStageNodes*sankeyStageNodes
+	if len(links) != wantLinks {
+		t.Errorf("drew %d links, want %d", len(links), wantLinks)
+	}
+
+	// Depth is what keeps a node in its own column: ECharts would otherwise put
+	// anything with no outgoing band in the last one.
+	depths := map[int]int{}
+	for _, node := range nodes {
+		if node.Depth == nil {
+			t.Fatalf("node %q is not pinned to a column", node.Name)
+		}
+		depths[*node.Depth]++
+	}
+	for depth, want := range map[int]int{0: sankeyNodes, 1: sankeyStageNodes, 2: sankeyStageNodes} {
+		if depths[depth] != want {
+			t.Errorf("column %d holds %d nodes, want %d", depth, depths[depth], want)
+		}
+	}
+
+	for _, want := range []string{"10 of 15 sources", "6 of 15 stops", "6 of 15 destinations"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note is %q, want it to say %q", note, want)
+		}
+	}
+}
+
+// What a node takes in is what it gives out. A path whose last stage was cut is
+// dropped from the gaps before it too, because a band that arrives somewhere
+// and does not leave reads as a flow stopping in mid-air, when what actually
+// happened is that its continuation is not on the chart at all.
+func TestSankeyFlowIsConserved(t *testing.T) {
+	// One hour into one channel into more people than the last column can hold.
+	var data []*ChartData
+	for user := range sankeyStageNodes + 3 {
+		data = append(data, &ChartData{
+			YLabel: "09",
+			XLabel: "general",
+			ZLabel: fmt.Sprintf("user %d", user),
+			Value:  float64(sankeyStageNodes + 3 - user),
+		})
+	}
+
+	_, links, note := genSankey(data)
+	incoming, outgoing := map[string]float32{}, map[string]float32{}
+	for _, link := range links {
+		outgoing[link.Source.(string)] += link.Value
+		incoming[link.Target.(string)] += link.Value
+	}
+	if incoming["general"] == 0 {
+		t.Fatal("nothing reaches #general at all")
+	}
+	if got := outgoing["general"]; got != incoming["general"] {
+		t.Errorf("#general passes on %v of the %v it receives", got, incoming["general"])
+	}
+	// And the subtitle is what says the rest of the people are missing, since
+	// the bands no longer do.
+	if !strings.Contains(note, fmt.Sprintf("%d of %d destinations", sankeyStageNodes, sankeyStageNodes+3)) {
+		t.Errorf("note is %q, want it to say how many people were left out", note)
+	}
+}
+
+// A selection that leaves no pair of categories with anything between them is
+// reported, not drawn: ECharts throws on a sankey with no links.
+func TestSankeyWithNothingFlowingIsRefused(t *testing.T) {
+	c := &ChartTracker{
+		ChartType: SankeyChart,
+		Metric:    MetricType{Category: "message", Metric: "count"},
+		GroupBy:   MetricType{Category: "channel", Metric: "user", MultiAxes: true},
+	}
+	// Both axes carry the same name, so the only link there could be is from
+	// that node to itself, which genSankey drops.
+	data := []*ChartData{
+		{Yaxes: "c1", YLabel: "general", Xaxes: "u1", XLabel: "general", Value: 10},
+	}
+	_, err := c.renderer(data, "nothing")
+	if err == nil {
+		t.Fatal("a sankey with no links rendered anyway")
+	}
+	if !IsSelection(err) {
+		t.Errorf("error is %v, want one the form can show the asker", err)
 	}
 }

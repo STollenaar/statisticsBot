@@ -66,7 +66,7 @@ func moodStatusComponents() []discord.LayoutComponent {
 
 	rows = append(rows, discord.SeparatorComponent{}, moodStatusRow())
 
-	buttons := []discord.InteractiveComponent{
+	buttons := []discord.ActionRowSubComponent{
 		discord.ButtonComponent{
 			Style:    discord.ButtonStyleSecondary,
 			Label:    "Refresh",
@@ -95,7 +95,7 @@ func moodBackfillComponents() []discord.LayoutComponent {
 	rows := []discord.ContainerSubComponent{
 		discord.TextDisplayComponent{Content: header},
 		moodStatusRow(),
-		discord.ActionRowComponent{Components: []discord.InteractiveComponent{
+		discord.ActionRowComponent{Components: []discord.ActionRowSubComponent{
 			discord.ButtonComponent{
 				Style:    discord.ButtonStyleSecondary,
 				Label:    "Refresh",

@@ -112,7 +112,7 @@ func helpOverviewComponents() []discord.LayoutComponent {
 				discord.TextDisplayComponent{Content: strings.Join(lines, "\n")},
 				util.GetSeparator(),
 				discord.ActionRowComponent{
-					Components: []discord.InteractiveComponent{
+					Components: []discord.ActionRowSubComponent{
 						helpSelectMenu(entries, "", "Pick a command to view details"),
 					},
 				},
@@ -141,12 +141,12 @@ func helpDetailComponents(name string) []discord.LayoutComponent {
 				discord.TextDisplayComponent{Content: strings.Join(sections, "\n\n")},
 				util.GetSeparator(),
 				discord.ActionRowComponent{
-					Components: []discord.InteractiveComponent{
+					Components: []discord.ActionRowSubComponent{
 						helpSelectMenu(entries, entry.name, "Pick another command"),
 					},
 				},
 				discord.ActionRowComponent{
-					Components: []discord.InteractiveComponent{
+					Components: []discord.ActionRowSubComponent{
 						discord.ButtonComponent{
 							Style:    discord.ButtonStyleSecondary,
 							Label:    "← Back to overview",

@@ -210,7 +210,7 @@ func renderResults(token string, sess *searchSession, page int) (discord.Embed, 
 	var components []discord.LayoutComponent
 	if totalPages > 1 {
 		components = append(components, discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.ButtonComponent{
 					Style:    discord.ButtonStyleSecondary,
 					Label:    "← Previous",

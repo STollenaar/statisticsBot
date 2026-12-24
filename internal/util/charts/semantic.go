@@ -55,7 +55,7 @@ func (c *ChartTracker) semanticData(client *bot.Client) ([]*ChartData, error) {
 		if c.GroupBy.Metric == "date" {
 			return c.topicDriftData(start, end, model)
 		}
-		return c.topicScatterData(client, start, end, model)
+		return c.topicScatterData(start, end, model)
 	case "novelty":
 		return c.noveltyData(start, end, model)
 	default:
@@ -118,19 +118,24 @@ func (c *ChartTracker) similarityData(client *bot.Client, start, end time.Time, 
 	return data, nil
 }
 
-// topicScatterData projects a sample of messages onto two dimensions and labels
-// each point with the channel it came from.
+// topicScatterData projects a sample of messages onto two dimensions and
+// colours each point by the topic it belongs to.
 //
-// The channel is the series, so the picture answers "do these channels actually
-// talk about different things" — which is the question the projection is good
-// at. Individual message identity is deliberately dropped: 1500 labelled points
+// The colour used to be the channel, which made the chart a cloud of dots with
+// no structure in it: channels are not what the projection separates, and a
+// legend of thirty-six of them said nothing. The topics are — they are found
+// by clustering the same vectors the projection is of — so the colours now
+// agree with the arrangement, and the legend names each one after the message
+// nearest its centre, exactly as the other Topic Clusters charts do.
+//
+// Individual message identity is deliberately dropped: 1500 labelled points
 // would be unreadable, and the shape of the cloud is the finding.
-func (c *ChartTracker) topicScatterData(client *bot.Client, start, end time.Time, model string) ([]*ChartData, error) {
+func (c *ChartTracker) topicScatterData(start, end time.Time, model string) ([]*ChartData, error) {
 	sample, err := database.SampleEmbeddings(c.GuildID, start, end, model, semanticSampleSize, c.scope())
 	if err != nil {
 		return nil, err
 	}
-	if len(sample) < 3 {
+	if len(sample) < topicClusters {
 		return nil, selectionErrorf(
 			"only %d analysed messages in this selection, too few to place on a map", len(sample))
 	}
@@ -139,17 +144,23 @@ func (c *ChartTracker) topicScatterData(client *bot.Client, start, end time.Time
 	for i, s := range sample {
 		vectors[i] = s.Vector
 	}
-	points := projectTo2D(vectors)
+	points, explained := projectTo2D(vectors)
 	if len(points) != len(sample) {
 		return nil, fmt.Errorf("projection returned %d points for %d messages", len(points), len(sample))
 	}
 
-	names := util.NewNameResolver(client, c.GuildID)
+	assignments, centroids := kmeans(vectors, topicClusters)
+	labels := topicLabels(sample, assignments, centroids)
+
+	c.note(fmt.Sprintf("%d messages · the two axes carry %.0f%% of the variation",
+		len(sample), explained*100))
+
 	data := make([]*ChartData, 0, len(sample))
 	for i, s := range sample {
+		topic := labels[assignments[i]]
 		data = append(data, &ChartData{
-			Xaxes:  s.ChannelID,
-			XLabel: label(names, kindChannel, s.ChannelID),
+			Xaxes:  topic,
+			XLabel: topic,
 			Yaxes:  s.ID,
 			Point:  &points[i],
 		})

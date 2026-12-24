@@ -124,7 +124,7 @@ func summaryListComponents(payload string) []discord.LayoutComponent {
 
 	// Pagination row — only shown when there is more than one page
 	if totalPages > 1 {
-		var navButtons []discord.InteractiveComponent
+		var navButtons []discord.ActionRowSubComponent
 		if page > 1 {
 			navButtons = append(navButtons,
 				discord.ButtonComponent{
@@ -217,7 +217,7 @@ func summaryDownloadComponents(event *events.ComponentInteractionCreate, id stri
 					Content: fmt.Sprintf("JSON for invocation `%s` sent above.", id),
 				},
 				discord.ActionRowComponent{
-					Components: []discord.InteractiveComponent{
+					Components: []discord.ActionRowSubComponent{
 						discord.ButtonComponent{
 							Style:    discord.ButtonStyleSecondary,
 							Label:    "← Back to list",
@@ -253,7 +253,7 @@ func summaryResponseComponents(id string) []discord.LayoutComponent {
 			Content: fmt.Sprintf("Response for invocation `%s` sent above.", id),
 		},
 		discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.ButtonComponent{
 					Style:    discord.ButtonStyleSecondary,
 					Label:    "← Back to list",
@@ -331,7 +331,7 @@ func summaryRetryComponents(id string) []discord.LayoutComponent {
 	rows = append(rows,
 		discord.SeparatorComponent{},
 		discord.ActionRowComponent{
-			Components: []discord.InteractiveComponent{
+			Components: []discord.ActionRowSubComponent{
 				discord.ButtonComponent{
 					Style:    discord.ButtonStyleSecondary,
 					Label:    "← Back to list",
@@ -393,7 +393,7 @@ func summaryPostComponents(event *events.ComponentInteractionCreate, id string) 
 			Components: []discord.ContainerSubComponent{
 				discord.TextDisplayComponent{Content: "Summary posted to the channel."},
 				discord.ActionRowComponent{
-					Components: []discord.InteractiveComponent{
+					Components: []discord.ActionRowSubComponent{
 						discord.ButtonComponent{
 							Style:    discord.ButtonStyleSecondary,
 							Label:    "← Back to list",
@@ -433,7 +433,7 @@ func invocationRows(inv database.SummaryInvocation, label string) []discord.Cont
 		})
 	}
 	actionRow := discord.ActionRowComponent{
-		Components: []discord.InteractiveComponent{
+		Components: []discord.ActionRowSubComponent{
 			discord.ButtonComponent{
 				Style:    discord.ButtonStylePrimary,
 				Label:    "Retry",

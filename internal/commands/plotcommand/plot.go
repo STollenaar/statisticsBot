@@ -223,7 +223,7 @@ func (p PlotCommand) ComponentHandler(event *events.ComponentInteractionCreate) 
 			Title:    "Submit Custom Start and End Date",
 			Components: []discord.LayoutComponent{
 				discord.ActionRowComponent{
-					Components: []discord.InteractiveComponent{
+					Components: []discord.ActionRowSubComponent{
 						discord.TextInputComponent{
 							CustomID: "start_date",
 							// Label:       "Start Date (YYYY-MM-DD)",
@@ -238,7 +238,7 @@ func (p PlotCommand) ComponentHandler(event *events.ComponentInteractionCreate) 
 				},
 				// 4. End Date Input
 				discord.ActionRowComponent{
-					Components: []discord.InteractiveComponent{
+					Components: []discord.ActionRowSubComponent{
 						discord.TextInputComponent{
 							CustomID: "end_date",
 							// Label:       "End Date (YYYY-MM-DD)",

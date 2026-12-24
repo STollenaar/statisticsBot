@@ -10,11 +10,13 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/go-echarts/go-echarts/v2/charts"
+	"github.com/go-echarts/go-echarts/v2/components"
 	"github.com/go-echarts/go-echarts/v2/opts"
 	"github.com/go-echarts/snapshot-chromedp/render"
 	"golang.org/x/text/cases"
@@ -28,9 +30,16 @@ var (
 // chartRenderer is the part of a go-echarts chart this package needs. Every
 // chart type embeds render.Renderer, so one interface covers all of them and the
 // chart-type switch only has to exist once.
+//
+// components.Charter is in there so a chart can also be put on a multi-chart
+// page, which is what the debug tool draws. Stated as a requirement rather than
+// asserted at the point of use: every chart type satisfies it today, and a new
+// one that does not should fail to build rather than quietly go missing from
+// the page.
 type chartRenderer interface {
 	Render(w io.Writer) error
 	RenderContent() []byte
+	components.Charter
 }
 
 // renderer builds the chart for this tracker's type.
@@ -38,28 +47,36 @@ type chartRenderer interface {
 // Single switch on purpose: it used to be repeated for the live and debug
 // paths, which meant a new chart type silently worked in one and not the other.
 func (c *ChartTracker) renderer(data []*ChartData, title string) (chartRenderer, error) {
-	// One place to cut the labels down, so every chart type gets it: see
-	// shortenLabels.
+	// Two passes every chart type gets, in one place so a new one cannot
+	// forget either: condense cuts the rows down to what the canvas can hold
+	// (see condense.go), shortenLabels cuts what is left down to what the axis
+	// can hold.
+	data, notes := c.condense(data)
+	data = roundValues(data)
 	data = shortenLabels(data)
 	switch c.ChartType {
 	case BarChart:
-		return c.generateBarChart(data, title), nil
+		return c.generateBarChart(data, title, notes), nil
 	case PieChart:
-		return c.generatePieChart(data, title), nil
+		return c.generatePieChart(data, title, notes), nil
 	case LineChart:
-		return c.generateLineChart(data, title), nil
+		return c.generateLineChart(data, title, notes), nil
 	case HeatmapChart:
-		return c.generateHeatMapChart(data, title), nil
+		return c.generateHeatMapChart(data, title, notes), nil
 	case SunburstChart:
-		return c.generateSunBurstChart(data, title), nil
+		return c.generateSunBurstChart(data, title, notes), nil
 	case ThemeRiverChart:
-		return c.generateThemeRiverChart(data, title), nil
+		return c.generateThemeRiverChart(data, title, notes), nil
 	case RadarChart:
-		return c.generateRadarChart(data, title), nil
+		return c.generateRadarChart(data, title, notes), nil
 	case ScatterChart:
-		return c.generateScatterChart(data, title), nil
+		return c.generateScatterChart(data, title, notes), nil
 	case NetworkChart:
-		return c.generateNetworkChart(data, title), nil
+		return c.generateNetworkChart(data, title, notes), nil
+	case SankeyChart:
+		return c.generateSankeyChart(data, title, notes)
+	case WordCloudChart:
+		return c.generateWordCloudChart(data, title, notes), nil
 	default:
 		return nil, fmt.Errorf("cannot draw a %q chart", c.ChartType)
 	}
@@ -141,33 +158,10 @@ func (c *ChartTracker) GenerateChart(client *bot.Client) (*discord.File, error) 
 	}, nil
 }
 
-func (c *ChartTracker) GenerateDebugChart() {
-	data, err := c.getDebugData()
-	if err != nil {
-		slog.Error("error getting debug chart data", slog.Any("err", err))
-	}
-
-	f, err := os.Create("chart.html")
-	if err != nil {
-		slog.Error("error creating the debug chart file", slog.Any("err", err))
-		return
-	}
-	defer f.Close()
-
-	chart, err := c.renderer(data, c.title())
-	if err != nil {
-		slog.Error("error building the debug chart", slog.Any("err", err))
-		return
-	}
-	if err := chart.Render(f); err != nil {
-		slog.Error("error rendering the debug chart", slog.Any("err", err))
-	}
-}
-
-func (c *ChartTracker) generateBarChart(chartData []*ChartData, title string) *charts.Bar {
+func (c *ChartTracker) generateBarChart(chartData []*ChartData, title string, notes []string) *charts.Bar {
 	// create a new bar instance
 	bar := charts.NewBar()
-	bar.SetGlobalOptions(append(baseOptions(title, ""),
+	bar.SetGlobalOptions(append(baseOptions(title, subtitle(notes...)),
 		charts.WithXAxisOpts(opts.XAxis{
 			Type:      "category",
 			SplitArea: &opts.SplitArea{Show: opts.Bool(true)},
@@ -180,15 +174,15 @@ func (c *ChartTracker) generateBarChart(chartData []*ChartData, title string) *c
 	// Put data into instance
 	bar.SetXAxis(toXaxes(chartData)).
 		AddSeries(c.metricLabel(), genBarData(chartData))
-	applyJS(bar, emojiAxisLabelJS("xAxis", toXaxes(chartData)))
+	applyJS(bar, emojiAxisLabelJS("xAxis", c.emojiLabels(chartData, true)))
 	// Where the magic happens
 	return bar
 }
 
-func (c *ChartTracker) generatePieChart(chartData []*ChartData, title string) *charts.Pie {
+func (c *ChartTracker) generatePieChart(chartData []*ChartData, title string, notes []string) *charts.Pie {
 	pie := charts.NewPie()
 
-	pie.SetGlobalOptions(append(baseOptions(title, ""), noLegend())...)
+	pie.SetGlobalOptions(append(baseOptions(title, subtitle(notes...)), noLegend())...)
 
 	// Pulled in from the default 75% and nudged down, because the slice labels
 	// are drawn outside the ring with a lead line: at the default size those
@@ -198,13 +192,13 @@ func (c *ChartTracker) generatePieChart(chartData []*ChartData, title string) *c
 			Radius: []string{"0%", "55%"},
 			Center: []string{"50%", "56%"},
 		}))
-	applyJS(pie, emojiSeriesLabelJS(toXaxes(chartData)))
+	applyJS(pie, emojiSeriesLabelJS(c.emojiLabels(chartData, true)))
 	return pie
 }
 
-func (c *ChartTracker) generateLineChart(chartData []*ChartData, title string) *charts.Line {
+func (c *ChartTracker) generateLineChart(chartData []*ChartData, title string, notes []string) *charts.Line {
 	line := charts.NewLine()
-	line.SetGlobalOptions(append(baseOptions(title, ""),
+	line.SetGlobalOptions(append(baseOptions(title, subtitle(notes...)),
 		charts.WithXAxisOpts(opts.XAxis{
 			Type:      "category",
 			AxisLabel: categoryAxisLabel(len(chartData), 45),
@@ -227,25 +221,27 @@ func (c *ChartTracker) generateLineChart(chartData []*ChartData, title string) *
 				FontSize: labelFontSize,
 			}),
 		)
-	applyJS(line, emojiAxisLabelJS("xAxis", toXaxes(chartData)))
+	applyJS(line, emojiAxisLabelJS("xAxis", c.emojiLabels(chartData, true)))
 	return line
 }
 
-func (c *ChartTracker) generateSunBurstChart(chartData []*ChartData, title string) *charts.Sunburst {
+func (c *ChartTracker) generateSunBurstChart(chartData []*ChartData, title string, notes []string) *charts.Sunburst {
 	sunburst := charts.NewSunburst()
+	wedges, note := genSunburst(chartData)
 
-	sunburst.SetGlobalOptions(append(baseOptions(title, ""), noLegend())...)
+	sunburst.SetGlobalOptions(append(baseOptions(title, subtitle(append(notes, note)...)), noLegend())...)
 
-	sunburst.AddSeries(c.metricLabel(), genSunburst(chartData))
-	applyJS(sunburst, emojiSeriesLabelJS(append(toXaxes(chartData), toYaxes(chartData)...)))
+	sunburst.AddSeries(c.metricLabel(), wedges)
+	applyJS(sunburst, emojiSeriesLabelJS(append(
+		c.emojiLabels(chartData, true), c.emojiLabels(chartData, false)...)))
 	return sunburst
 }
 
-func (c *ChartTracker) generateHeatMapChart(chartData []*ChartData, title string) *charts.HeatMap {
+func (c *ChartTracker) generateHeatMapChart(chartData []*ChartData, title string, notes []string) *charts.HeatMap {
 	heatmap := charts.NewHeatMap()
-	heatMapData, xAxes, yAxes, note := genHeatMap(chartData)
+	heatMapData, xAxes, yAxes, scale, note := genHeatMap(chartData)
 
-	heatmap.SetGlobalOptions(append(baseOptions(title, note),
+	heatmap.SetGlobalOptions(append(baseOptions(title, subtitle(append(notes, note)...)),
 		charts.WithXAxisOpts(opts.XAxis{
 			Type:      "category",
 			Data:      xAxes,
@@ -260,13 +256,31 @@ func (c *ChartTracker) generateHeatMapChart(chartData []*ChartData, title string
 			// ContainLabel widens the left margin to fit it.
 			AxisLabel: categoryAxisLabel(len(yAxes), 0),
 		}),
+		// The colour scale, shown rather than hidden.
+		//
+		// Without it a heatmap is a field of colours that mean nothing in
+		// particular: the reader can see that one cell is redder than another
+		// and has no way to find out by how much. The cells carry a normalised
+		// 0-100 value so that the colours use the whole range whatever the
+		// data, so the bar is labelled at its ends with the real numbers those
+		// extremes stand for.
 		charts.WithVisualMapOpts(opts.VisualMap{
-			Show: opts.Bool(false),
+			Show:       opts.Bool(true),
+			Calculable: opts.Bool(false),
+			Min:        0,
+			Max:        100,
+			Text:       scale.ends(),
+			Orient:     "horizontal",
+			Left:       "center",
+			Top:        "11%",
+			TextStyle:  &opts.TextStyle{FontSize: labelFontSize},
 			InRange: &opts.VisualMapInRange{
 				Color: []string{"#50a3ba", "#eac736", "#d94e5d"},
 			},
 		}),
-		cartesianGrid(false),
+		// Lower than the other cartesian charts: the colour bar sits between
+		// the title and the plot.
+		heatmapGrid(),
 		noLegend(),
 	)...)
 
@@ -276,7 +290,10 @@ func (c *ChartTracker) generateHeatMapChart(chartData []*ChartData, title string
 			c.metricLabel(),
 			heatMapData,
 		)
-	applyJS(heatmap, emojiAxisLabelJS("xAxis", xAxes), emojiAxisLabelJS("yAxis", yAxes))
+	xKind, yKind, _ := c.GroupBy.axisKinds()
+	applyJS(heatmap,
+		emojiAxisLabelJS("xAxis", onlyIf(xKind == kindEmoji, xAxes)),
+		emojiAxisLabelJS("yAxis", onlyIf(yKind == kindEmoji, yAxes)))
 
 	return heatmap
 }
@@ -330,6 +347,30 @@ func (c *ChartTracker) CanGenerate() bool {
 	return len(c.Missing()) == 0
 }
 
+// emojiLabels returns the labels of one axis when that axis holds emoji, and
+// nothing otherwise.
+//
+// Which axis holds emoji is a property of the grouping, not of the text on it.
+// Matching the labels against the guild's emoji by name instead meant any
+// label that happened to collide became a picture: a guild with an emoji
+// called ":10:" drew hour 10 of a heatmap as an image, on an axis of hours.
+func (c *ChartTracker) emojiLabels(chartData []*ChartData, xAxis bool) []string {
+	xKind, yKind, _ := c.GroupBy.axisKinds()
+	if xAxis {
+		return onlyIf(xKind == kindEmoji, toXaxes(chartData))
+	}
+	return onlyIf(yKind == kindEmoji, toYaxes(chartData))
+}
+
+// onlyIf passes the labels through when the condition holds, and otherwise
+// returns none, which the emoji helpers answer with no JavaScript at all.
+func onlyIf(ok bool, labels []string) []string {
+	if !ok {
+		return nil
+	}
+	return labels
+}
+
 func toXaxes(chartData []*ChartData) (rs []string) {
 	for _, data := range chartData {
 		rs = append(rs, data.XLabel)
@@ -365,14 +406,54 @@ func genLineData(chartData []*ChartData) (rs []opts.LineData) {
 	return
 }
 
-func genHeatMap(chartData []*ChartData) (rs []opts.HeatMapData, xAxes, yAxes []string, note string) {
+// heatScale is the real range the heatmap's colours stand for, for labelling
+// the colour bar. Values on the cells themselves are normalised, so without
+// this the bar would be labelled 0 and 100.
+type heatScale struct {
+	low, high float64
+	known     bool
+}
+
+// ends labels the colour bar, high end first, the order ECharts draws them in.
+func (h heatScale) ends() []string {
+	if !h.known {
+		return nil
+	}
+	return []string{formatValue(h.high), formatValue(h.low)}
+}
+
+// formatValue writes a cell value the way a reader would: whole numbers for
+// counts, two decimals for the averages and scores.
+func formatValue(v float64) string {
+	if v == math.Trunc(v) && math.Abs(v) < 1e9 {
+		return strconv.FormatFloat(v, 'f', 0, 64)
+	}
+	return strconv.FormatFloat(v, 'f', 2, 64)
+}
+
+func genHeatMap(chartData []*ChartData) (rs []opts.HeatMapData, xAxes, yAxes []string, scale heatScale, note string) {
 	xAxesTotals, yAxesTotals := make(map[string]float64), make(map[string]float64)
 	for _, data := range chartData {
 		xAxesTotals[data.XLabel] += data.Value
 		yAxesTotals[data.YLabel] += data.Value
 	}
-	xAxes, yAxes = topNKeys(xAxesTotals, heatmapColumns), topNKeys(yAxesTotals, heatmapRows)
-	note = subtitle(
+
+	columns, rows := heatmapColumns, heatmapRows
+	if sameKeys(xAxesTotals, yAxesTotals) {
+		// A matrix of a set against itself — who talks like whom — is only
+		// readable if both axes hold the same members in the same order.
+		// Keeping fourteen columns and ten rows of it dropped four members
+		// from one side only, which moves every cell off the diagonal and
+		// leaves a square chart that is not a comparison of anything.
+		columns = min(columns, rows)
+		rows = columns
+	}
+
+	xAxes, yAxes = axisKeys(xAxesTotals, columns), axisKeys(yAxesTotals, rows)
+	if columns == rows && sameKeys(xAxesTotals, yAxesTotals) {
+		yAxes = xAxes
+	}
+	note = showing(
 		truncated(len(xAxes), len(xAxesTotals), "columns"),
 		truncated(len(yAxes), len(yAxesTotals), "rows"),
 	)
@@ -387,7 +468,7 @@ func genHeatMap(chartData []*ChartData) (rs []opts.HeatMapData, xAxes, yAxes []s
 	// back empty. Indexing element zero here panicked, and a panic in an
 	// interaction handler takes more with it than a blank chart would.
 	if len(filteredChartData) == 0 {
-		return nil, xAxes, yAxes, note
+		return nil, xAxes, yAxes, scale, note
 	}
 
 	// Find min & max values
@@ -400,48 +481,156 @@ func genHeatMap(chartData []*ChartData) (rs []opts.HeatMapData, xAxes, yAxes []s
 			maxVal = data.Value
 		}
 	}
+	scale = heatScale{low: minVal, high: maxVal, known: true}
 
 	for _, data := range filteredChartData {
 		normalizedValue := normalizeLog(data.Value, minVal, maxVal) * 100
-		// rs = append(rs, opts.HeatMapData{
-		// 	Value: [3]interface{}{data.Xaxes, data.Yaxes, normalizedValue * 100}, // Scale to 0-100
-		// })
 		rs = append(rs, opts.HeatMapData{Value: [3]interface{}{slices.Index(xAxes, data.XLabel), slices.Index(yAxes, data.YLabel), normalizedValue}})
 	}
 	return
 }
 
-func genSunburst(chartData []*ChartData) (rs []opts.SunBurstData) {
-	yAxes := uniqueStrings(toYaxes(chartData))
-
-	type sunburst struct {
-		value    float64
-		children []*opts.SunBurstData
+// sameKeys reports whether two axis totals cover exactly the same labels,
+// which is what makes a heatmap a square matrix of a set against itself.
+func sameKeys(a, b map[string]float64) bool {
+	if len(a) != len(b) || len(a) == 0 {
+		return false
 	}
-
-	yAxesData := make(map[string]sunburst)
-
-	for _, data := range chartData {
-		if slices.Contains(yAxes, data.YLabel) {
-			yData := yAxesData[data.YLabel]
-			yData.value += data.Value
-			yData.children = append(yData.children, &opts.SunBurstData{
-				Value: data.Value,
-				Name:  data.XLabel,
-			})
-			yAxesData[data.YLabel] = yData
+	for key := range a {
+		if _, ok := b[key]; !ok {
+			return false
 		}
 	}
+	return true
+}
 
-	for key, data := range yAxesData {
-		rs = append(rs, opts.SunBurstData{
-			Value:    data.value,
-			Name:     key,
-			Children: data.children,
-		})
+// sunburstSlices and sunburstChildren cap the two rings.
+//
+// Nothing capped them before, and a sunburst of reactions by emoji and user
+// came out as sixty-four inner wedges around four hundred outer ones: the
+// outer ring was a solid band of overlapping black text and the inner wedges
+// were a pixel wide each. These are what fits — eight wedges is 45 degrees
+// apiece, and five children inside one of those is still a readable arc.
+const (
+	sunburstSlices   = 8
+	sunburstChildren = 5
+)
+
+// sunburstLabelShare is the smallest share of the whole a slice can be and
+// still be labelled, on either ring. Below about this the arc is narrower than
+// its own text, so the label is drawn over its neighbours' and none of them
+// can be read.
+const sunburstLabelShare = 0.02
+
+// genSunburst nests the rows into two rings: the y grouping inside, its x
+// groupings outside.
+//
+// Both rings keep the largest few and roll the rest into "Other", which is
+// what a share-of-the-whole chart has to do with a long tail — dropping it
+// would leave the wedges adding up to less than the total they claim to
+// divide.
+func genSunburst(chartData []*ChartData) (rs []opts.SunBurstData, note string) {
+	type group struct {
+		total    float64
+		children map[string]float64
+		order    []string
 	}
 
-	return
+	groups := map[string]*group{}
+	for _, data := range chartData {
+		found, ok := groups[data.YLabel]
+		if !ok {
+			found = &group{children: map[string]float64{}}
+			groups[data.YLabel] = found
+		}
+		if _, seen := found.children[data.XLabel]; !seen {
+			found.order = append(found.order, data.XLabel)
+		}
+		found.total += data.Value
+		found.children[data.XLabel] += data.Value
+	}
+
+	totals := map[string]float64{}
+	for name, found := range groups {
+		totals[name] = found.total
+	}
+	kept := topNKeys(totals, sunburstSlices)
+
+	var whole float64
+	for _, found := range groups {
+		whole += found.total
+	}
+	var cutChildren bool
+	var mostChildren int
+
+	build := func(name string, found *group) opts.SunBurstData {
+		ranked := slices.Clone(found.order)
+		sort.SliceStable(ranked, func(i, j int) bool {
+			return found.children[ranked[i]] > found.children[ranked[j]]
+		})
+		if len(ranked) > mostChildren {
+			mostChildren = len(ranked)
+		}
+
+		var children []*opts.SunBurstData
+		add := func(label string, value float64) {
+			child := opts.SunBurstData{Name: label, Value: value}
+			if whole > 0 && value/whole < sunburstLabelShare {
+				child.Label = &opts.Label{Show: opts.Bool(false)}
+			}
+			children = append(children, &child)
+		}
+		for _, label := range ranked[:min(len(ranked), sunburstChildren)] {
+			add(label, found.children[label])
+		}
+		if len(ranked) > sunburstChildren {
+			cutChildren = true
+			var rest float64
+			for _, label := range ranked[sunburstChildren:] {
+				rest += found.children[label]
+			}
+			add("Other", rest)
+		}
+		wedge := opts.SunBurstData{Name: name, Value: found.total, Children: children}
+		if whole > 0 && found.total/whole < sunburstLabelShare {
+			wedge.Label = &opts.Label{Show: opts.Bool(false)}
+		}
+		return wedge
+	}
+
+	for _, name := range kept {
+		rs = append(rs, build(name, groups[name]))
+	}
+
+	// Everything past the eighth group becomes one wedge with nothing inside
+	// it. Giving it children was tried, and they can only be the dropped
+	// groups themselves, which puts two different kinds of thing on the same
+	// ring — emoji beside the users in the other wedges — and makes the
+	// reader believe the outer ring means one thing when it means two.
+	if len(groups) > len(kept) {
+		var rest float64
+		for name, found := range groups {
+			if !slices.Contains(kept, name) {
+				rest += found.total
+			}
+		}
+		rs = append(rs, opts.SunBurstData{Name: "Other", Value: rest})
+	}
+
+	note = showing(
+		truncated(len(kept), len(groups), "groups"),
+		truncatedEach(sunburstChildren, mostChildren, cutChildren),
+	)
+	return rs, note
+}
+
+// truncatedEach describes a cut made separately inside each group, where no
+// single "n of m" is true of all of them.
+func truncatedEach(kept, most int, cut bool) string {
+	if !cut {
+		return ""
+	}
+	return fmt.Sprintf("%d of up to %d in each", kept, most)
 }
 
 // Unique values in a slice
@@ -458,26 +647,62 @@ func uniqueStrings(input []string) []string {
 	return result
 }
 
+// normalizeLog maps a value onto 0-1 within its range, compressing the top end
+// so one enormous cell cannot flatten every other into the same colour.
+//
+// The range is shifted to start at zero before the logarithm, which is what
+// makes it defined for every input. Taking log(value+1) directly, as this used
+// to, assumes the values are positive — and a semantic similarity is a cosine,
+// so it runs from -100 to 100. One pair of channels that talk about opposite
+// things gave minVal = -2.85, log10(-1.85) = NaN, and from there every cell in
+// the chart was NaN.
+//
+// That failure is invisible from the Go side: go-echarts cannot marshal NaN so
+// it drops the field, ECharts is handed a malformed option and throws, and the
+// result is a blank container with the error only in the browser's console. The
+// heatmap of similarity between channels was doing this in production.
 func normalizeLog(value, minVal, maxVal float64) float64 {
-	if value <= 0 {
-		return 0 // Avoid log(0) issues
-	}
-	logMin := math.Log10(minVal + 1)
-	logMax := math.Log10(maxVal + 1)
-	logVal := math.Log10(value + 1)
-
 	// Every cell holding the same value leaves no range to scale across, and
-	// dividing by it produced NaN. That is worse than it sounds: go-echarts
-	// cannot marshal NaN, so it drops the value, ECharts is handed a malformed
-	// option, and the snapshot comes back blank with the TypeError visible only
-	// inside the browser. A uniform heatmap maps to the middle of the scale,
-	// which says "no variation" rather than "all maximal".
-	if logMax == logMin {
+	// dividing by it produced NaN too. A uniform heatmap maps to the middle of
+	// the scale, which says "no variation" rather than "all maximal".
+	if maxVal <= minVal {
 		return 0.5
 	}
+	if value <= minVal {
+		return 0
+	}
+	if value >= maxVal {
+		return 1
+	}
+	if minVal > 0 {
+		return (math.Log10(value) - math.Log10(minVal)) /
+			(math.Log10(maxVal) - math.Log10(minVal))
+	}
+	// A cosine similarity runs from -1 to 1 and a count can legitimately be
+	// zero; neither has a logarithm. Linear is the right scale for them
+	// anyway, since they do not span orders of magnitude.
+	return (value - minVal) / (maxVal - minVal)
+}
 
-	// Scale between 0 and 100
-	return (logVal - logMin) / (logMax - logMin)
+// axisKeys picks and orders the labels for one axis of a heatmap.
+//
+// A time axis keeps every position, in time order. Everything else keeps the
+// largest n, in that order. The two cannot be the same rule: taking the
+// fourteen busiest months of a year and laying them out by volume drew an axis
+// reading July, February, June, March — a sequence the reader has every reason
+// to read left to right, and which runs in no direction at all.
+func axisKeys(totals map[string]float64, n int) []string {
+	if orderedAxis(totals) && len(totals) <= orderedCeiling {
+		keys := make([]string, 0, len(totals))
+		for key := range totals {
+			keys = append(keys, key)
+		}
+		// The labels are written so that sorting them as text sorts them in
+		// time: zero-padded hours, and dates most significant part first.
+		sort.Strings(keys)
+		return keys
+	}
+	return topNKeys(totals, n)
 }
 
 func topNKeys(m map[string]float64, n int) []string {
@@ -546,10 +771,10 @@ const (
 	networkMaxWidth = 4.0
 )
 
-func (c *ChartTracker) generateThemeRiverChart(chartData []*ChartData, title string) *charts.ThemeRiver {
+func (c *ChartTracker) generateThemeRiverChart(chartData []*ChartData, title string, notes []string) *charts.ThemeRiver {
 	river := charts.NewThemeRiver()
 	bands, note := genThemeRiver(chartData)
-	river.SetGlobalOptions(append(baseOptions(title, note),
+	river.SetGlobalOptions(append(baseOptions(title, subtitle(append(notes, note)...)),
 		charts.WithSingleAxisOpts(opts.SingleAxis{
 			Type: "time",
 			// The bands are laid out inside this axis, so its box is the
@@ -563,15 +788,19 @@ func (c *ChartTracker) generateThemeRiverChart(chartData []*ChartData, title str
 		charts.WithTooltipOpts(opts.Tooltip{Show: opts.Bool(true), Trigger: "axis"}),
 		topLegend(),
 	)...)
-	river.AddSeries(c.metricLabel(), bands)
+	// No labels inside the bands: ECharts writes each band's name at its left
+	// edge, where on a year of data the bands are a few pixels apart and the
+	// names land on top of each other. The legend above already names them.
+	river.AddSeries(c.metricLabel(), bands,
+		charts.WithLabelOpts(opts.Label{Show: opts.Bool(false)}))
 	return river
 }
 
-func (c *ChartTracker) generateRadarChart(chartData []*ChartData, title string) *charts.Radar {
+func (c *ChartTracker) generateRadarChart(chartData []*ChartData, title string, notes []string) *charts.Radar {
 	radar := charts.NewRadar()
-	indicators, series, note := genRadar(chartData)
+	indicators, series, note := genRadar(chartData, c.Metric.Additive())
 
-	radar.SetGlobalOptions(append(baseOptions(title, note),
+	radar.SetGlobalOptions(append(baseOptions(title, subtitle(append(notes, note)...)),
 		charts.WithRadarComponentOpts(opts.RadarComponent{
 			Indicator: indicators,
 			Shape:     "polygon",
@@ -600,36 +829,77 @@ func (c *ChartTracker) generateRadarChart(chartData []*ChartData, title string) 
 	return radar
 }
 
-func (c *ChartTracker) generateScatterChart(chartData []*ChartData, title string) *charts.Scatter {
+func (c *ChartTracker) generateScatterChart(chartData []*ChartData, title string, notes []string) *charts.Scatter {
 	scatter := charts.NewScatter()
-	scatter.SetGlobalOptions(append(baseOptions(title, ""),
-		// Both axes are principal components: the numbers on them are not a
-		// quantity of anything, so the labels and grid lines are hidden and only
-		// the arrangement of the points is offered.
+	points, note := genScatter(chartData)
+	scatter.SetGlobalOptions(append(baseOptions(title, subtitle(append(notes, showing(note))...)),
+		// Both axes are principal components. The numbers on them are not a
+		// quantity of anything — they are positions along a direction found in
+		// the data, in arbitrary units — so the ticks carry no labels. The
+		// axes themselves are drawn and named, because a cloud of dots in an
+		// empty white rectangle reads as a chart that failed to draw its axes
+		// rather than as one whose axes have no scale to show.
 		charts.WithXAxisOpts(opts.XAxis{
-			Type:      "value",
-			Show:      opts.Bool(false),
-			SplitLine: &opts.SplitLine{Show: opts.Bool(false)},
+			Type:         "value",
+			Name:         "component 1",
+			NameLocation: "center",
+			NameGap:      20,
+			Scale:        opts.Bool(true),
+			AxisLabel:    &opts.AxisLabel{Show: opts.Bool(false)},
+			AxisTick:     &opts.AxisTick{Show: opts.Bool(false)},
+			AxisLine:     &opts.AxisLine{Show: opts.Bool(true)},
+			SplitLine:    &opts.SplitLine{Show: opts.Bool(true)},
 		}),
 		charts.WithYAxisOpts(opts.YAxis{
-			Type:      "value",
-			Show:      opts.Bool(false),
-			SplitLine: &opts.SplitLine{Show: opts.Bool(false)},
+			Type:         "value",
+			Name:         "component 2",
+			NameLocation: "center",
+			NameGap:      20,
+			Scale:        opts.Bool(true),
+			AxisLabel:    &opts.AxisLabel{Show: opts.Bool(false)},
+			AxisLine:     &opts.AxisLine{Show: opts.Bool(true)},
+			SplitLine:    &opts.SplitLine{Show: opts.Bool(true)},
 		}),
-		cartesianGrid(true),
+		namedAxisGrid(),
 		topLegend(),
 	)...)
 
-	for _, series := range genScatter(chartData) {
-		scatter.AddSeries(series.name, series.data,
-			charts.WithLabelOpts(opts.Label{Show: opts.Bool(false)}))
+	for _, series := range points {
+		options := []charts.SeriesOpts{
+			charts.WithLabelOpts(opts.Label{Show: opts.Bool(false)}),
+		}
+		if series.muted {
+			options = append(options,
+				charts.WithItemStyleOpts(opts.ItemStyle{Color: "#bbbbbb"}))
+		} else if anchor, ok := series.anchor(); ok {
+			// The group's name written where its points are.
+			//
+			// Without it the chart is a cloud of coloured dots above a legend,
+			// and matching a colour in the legend to a region of the cloud is
+			// work the reader should not have to do — particularly here, where
+			// the names are whole sentences and the regions overlap.
+			options = append(options, charts.WithMarkPointNameCoordItemOpts(
+				opts.MarkPointNameCoordItem{
+					Name:       series.name,
+					Coordinate: []any{anchor.X, anchor.Y},
+					Symbol:     "circle",
+					SymbolSize: 8,
+					Label: &opts.Label{
+						Show:      opts.Bool(true),
+						Formatter: "{b}",
+						Position:  "top",
+						FontSize:  labelFontSize,
+					},
+				}))
+		}
+		scatter.AddSeries(series.name, series.data, options...)
 	}
 	return scatter
 }
 
-func (c *ChartTracker) generateNetworkChart(chartData []*ChartData, title string) *charts.Graph {
+func (c *ChartTracker) generateNetworkChart(chartData []*ChartData, title string, notes []string) *charts.Graph {
 	graph := charts.NewGraph()
-	graph.SetGlobalOptions(append(baseOptions(title, ""), noLegend())...)
+	graph.SetGlobalOptions(append(baseOptions(title, subtitle(notes...)), noLegend())...)
 
 	nodes, links := genNetwork(chartData)
 	graph.AddSeries(c.metricLabel(), nodes, links,
@@ -669,7 +939,7 @@ func genThemeRiver(chartData []*ChartData) (rs []opts.ThemeRiverData, note strin
 		totals[d.YLabel] += d.Value
 	}
 	keep := topNKeys(totals, themeRiverTopNames)
-	note = subtitle(truncated(len(keep), len(totals), "bands"))
+	note = showing(truncated(len(keep), len(totals), "bands"))
 
 	for _, d := range chartData {
 		// Zero values are dropped rather than carried: opts.ThemeRiverData tags
@@ -691,7 +961,7 @@ func genThemeRiver(chartData []*ChartData) (rs []opts.ThemeRiverData, note strin
 //
 // The x grouping is the subject (a user) and the y grouping is the axis (an
 // emotion), matching how the mood groupings select them.
-func genRadar(chartData []*ChartData) (indicators []*opts.Indicator, series []opts.RadarData, note string) {
+func genRadar(chartData []*ChartData, additive bool) (indicators []*opts.Indicator, series []opts.RadarData, note string) {
 	subjectTotals, axisTotals := map[string]float64{}, map[string]float64{}
 	for _, d := range chartData {
 		subjectTotals[d.XLabel] += d.Value
@@ -699,13 +969,8 @@ func genRadar(chartData []*ChartData) (indicators []*opts.Indicator, series []op
 	}
 	subjects := topNKeys(subjectTotals, radarSubjects)
 	axes := topNKeys(axisTotals, radarIndicators)
-	note = subtitle(
-		truncated(len(subjects), len(subjectTotals), "subjects"),
-		truncated(len(axes), len(axisTotals), "axes"),
-	)
 
 	values := map[string]map[string]float64{}
-	var maxValue float64
 	for _, d := range chartData {
 		if !slices.Contains(subjects, d.XLabel) || !slices.Contains(axes, d.YLabel) {
 			continue
@@ -714,15 +979,15 @@ func genRadar(chartData []*ChartData) (indicators []*opts.Indicator, series []op
 			values[d.XLabel] = map[string]float64{}
 		}
 		values[d.XLabel][d.YLabel] += d.Value
-		if v := values[d.XLabel][d.YLabel]; v > maxValue {
-			maxValue = v
-		}
 	}
 
 	for _, axis := range axes {
-		// One shared maximum across every axis. Per-axis maxima would stretch
-		// each spoke to the edge and make every subject look alike.
-		indicators = append(indicators, &opts.Indicator{Name: axis, Max: float32(maxValue)})
+		low, high := axisRange(values, subjects, axis, additive)
+		indicators = append(indicators, &opts.Indicator{
+			Name: axis,
+			Min:  float32(low),
+			Max:  float32(high),
+		})
 	}
 	for _, subject := range subjects {
 		row := make([]float64, len(axes))
@@ -731,18 +996,122 @@ func genRadar(chartData []*ChartData) (indicators []*opts.Indicator, series []op
 		}
 		series = append(series, opts.RadarData{Name: subject, Value: row})
 	}
+
+	note = subtitle(
+		showing(
+			truncated(len(subjects), len(subjectTotals), "subjects"),
+			truncated(len(axes), len(axisTotals), "axes"),
+		),
+		zoomedNote(additive),
+	)
 	return
+}
+
+// radarFloor is how much of a spoke's range is left below its lowest reading,
+// so the subject holding it is drawn just inside the centre rather than on it.
+// A point exactly at the centre is indistinguishable from a missing one.
+const radarFloor = 0.1
+
+// axisRange is the span one spoke of a radar is drawn over.
+//
+// Where it starts is the whole question. A count's zero is a real quantity —
+// nobody used that emoji — so a count is drawn from zero, and a subject that
+// scored nothing sits at the centre where it belongs.
+//
+// A score's zero is not. Mood intensity runs about 0.64 to 0.86 and a cosine
+// similarity between two members of the same server about 0.93 to 1.00, so
+// drawn from zero every subject lands within a few pixels of the rim and six
+// shapes become one thick outline — which is what this chart was doing. For
+// those the spoke covers the readings themselves, so the differences between
+// subjects are the whole of the picture rather than a rounding error at its
+// edge. That is a suppressed baseline, which is why the chart says so
+// underneath.
+func axisRange(values map[string]map[string]float64, subjects []string, axis string, additive bool) (low, high float64) {
+	first := true
+	for _, subject := range subjects {
+		v, ok := values[subject][axis]
+		if !ok {
+			// A subject with no reading on this axis is drawn at zero by
+			// ECharts, so zero has to be inside the range.
+			v = 0
+		}
+		if first {
+			low, high, first = v, v, false
+			continue
+		}
+		low, high = math.Min(low, v), math.Max(high, v)
+	}
+
+	if additive {
+		low = math.Min(low, 0)
+	} else if span := high - low; span > 0 {
+		low -= span * radarFloor
+	}
+
+	if high <= low {
+		// Every subject scored the same, so there is no range to draw over.
+		// Widening it by a unit keeps ECharts from dividing by zero, and puts
+		// the one shared reading in the middle of the spoke, which says "no
+		// difference" rather than "all maximal".
+		low, high = low-1, high+1
+	}
+	return low, high
+}
+
+// zoomedNote says that the spokes do not start at zero, for the charts where
+// they do not.
+func zoomedNote(additive bool) string {
+	if additive {
+		return ""
+	}
+	return "spokes cover their own range, not from zero"
 }
 
 // scatterSeries is one group of points drawn in a single colour.
 type scatterSeries struct {
 	name string
 	data []opts.ScatterData
+	// muted marks the catch-all series, drawn in grey so it reads as
+	// background rather than as one more channel.
+	muted bool
+}
+
+// scatterSeriesMax is how many groups the scatter colours separately. The
+// default palette holds nine, and the tenth series repeats the first.
+const scatterSeriesMax = 8
+
+// anchor is where the group's name is written: the median of its points, not
+// the mean, so one outlier cannot drag the label off into empty space.
+func (s scatterSeries) anchor() (Point, bool) {
+	if len(s.data) == 0 {
+		return Point{}, false
+	}
+	xs := make([]float64, 0, len(s.data))
+	ys := make([]float64, 0, len(s.data))
+	for _, point := range s.data {
+		pair, ok := point.Value.([]any)
+		if !ok || len(pair) != 2 {
+			continue
+		}
+		x, xok := pair[0].(float64)
+		y, yok := pair[1].(float64)
+		if !xok || !yok {
+			continue
+		}
+		xs = append(xs, x)
+		ys = append(ys, y)
+	}
+	if len(xs) == 0 {
+		return Point{}, false
+	}
+	sort.Float64s(xs)
+	sort.Float64s(ys)
+	return Point{X: xs[len(xs)/2], Y: ys[len(ys)/2]}, true
 }
 
 // genScatter groups the projected points into one series per x label, so the
 // legend colours them by channel.
-func genScatter(chartData []*ChartData) []scatterSeries {
+func genScatter(chartData []*ChartData) ([]scatterSeries, string) {
 	var order []string
 	grouped := map[string][]opts.ScatterData{}
 	for _, d := range chartData {
@@ -763,11 +1132,30 @@ func genScatter(chartData []*ChartData) []scatterSeries {
 	// Biggest groups first so the legend leads with the channels that dominate
 	// the picture.
 	sort.SliceStable(order, func(i, j int) bool { return len(grouped[order[i]]) > len(grouped[order[j]]) })
-	series := make([]scatterSeries, 0, len(order))
-	for _, name := range order {
+
+	// One series per channel for the busiest few, and one for everything else.
+	//
+	// The palette holds nine colours and ECharts cycles it, so a server with
+	// thirty-six channels got a legend four rows deep in which four different
+	// channels were the same blue. A legend that cannot be used to tell two
+	// points apart is worse than no legend: it invites the reader to.
+	kept := order
+	var rest []opts.ScatterData
+	if len(order) > scatterSeriesMax {
+		kept = order[:scatterSeriesMax]
+		for _, name := range order[scatterSeriesMax:] {
+			rest = append(rest, grouped[name]...)
+		}
+	}
+
+	series := make([]scatterSeries, 0, len(kept)+1)
+	for _, name := range kept {
 		series = append(series, scatterSeries{name: name, data: grouped[name]})
 	}
-	return series
+	if len(rest) > 0 {
+		series = append(series, scatterSeries{name: "Other", data: rest, muted: true})
+	}
+	return series, truncated(len(kept), len(order), "groups")
 }
 
 // genNetwork turns a similarity matrix into a graph of who talks most like whom.
@@ -938,4 +1326,354 @@ func scale(value, low, high, min, max float64) float64 {
 		return (min + max) / 2
 	}
 	return min + (value-low)/(high-low)*(max-min)
+}
+
+// sankeyNodes caps the first column of a sankey, and both columns of a
+// two-column one.
+//
+// A band has to be thick enough to be followed across the gap, and the node it
+// leaves has to be tall enough to hold its name. Ten a side is up to a hundred
+// bands, which is already dense; the real constraint is the labels, since ten
+// names down 500px of canvas is about as many as fit without overlapping.
+const sankeyNodes = 10
+
+// sankeyStageNodes caps every column after the first of a multi-stage sankey.
+//
+// Three columns of ten would be two hundred bands, twice what the two-column
+// chart already strains to hold, and every extra column also takes a share of
+// the width the bands need in order to be followed across. Ten into six into
+// six is ninety-six bands, which is the crowding of the chart that works. The
+// first column keeps the ten because it is the one the reader starts from.
+const sankeyStageNodes = 6
+
+// generateSankeyChart draws the groupings flowing into each other, left to
+// right: the y grouping into the x grouping, and on into the z grouping where
+// the grouping has a third stage.
+//
+// y is the source because that is the order the headings read in: buildQuery
+// selects the y column first and groupLabel names it first, so "Channel & User"
+// is channels on the left and users on the right, and "Hour → Channel → User"
+// is hours, channels and people in that order across the canvas.
+func (c *ChartTracker) generateSankeyChart(chartData []*ChartData, title string, notes []string) (*charts.Sankey, error) {
+	sankey := charts.NewSankey()
+	nodes, links, note := genSankey(chartData)
+	if len(links) == 0 {
+		// Handed nothing to lay out, ECharts throws while placing the first
+		// node and the canvas stays blank, so this is reported rather than
+		// drawn. It takes a selection narrow enough that no pair of categories
+		// has a row between them — one user and one channel they never posted
+		// in — which is a choice the asker can take back.
+		return nil, selectionErrorf("nothing flows between those groupings in this selection")
+	}
+
+	sankey.SetGlobalOptions(append(baseOptions(title, subtitle(append(notes, note)...)), noLegend())...)
+
+	sankey.AddSeries(c.metricLabel(), nodes, links,
+		charts.WithLabelOpts(opts.Label{
+			Show: opts.Bool(true), FontSize: labelFontSize,
+		}),
+		// Translucent bands, coloured from the node they leave. Opaque ones
+		// hide each other where they cross, and a sankey of a hundred bands is
+		// mostly crossings; at this opacity the overlaps darken instead, which
+		// is the picture the reader wants anyway.
+		charts.WithLineStyleOpts(opts.LineStyle{
+			Color: "source", Opacity: opts.Float(0.35), Curveness: 0.5,
+		}),
+	)
+	// Room for the title above and, on the right, for the names of the
+	// right-hand column, which ECharts draws outside the node. A sankey has no
+	// grid to be laid out in, so this goes the same way the network chart's box
+	// does — see seriesBoxJS.
+	applyJS(sankey, seriesBoxJS("16%", "16%", "5%", "2%"),
+		emojiSeriesLabelJS(append(
+			c.emojiLabels(chartData, true), c.emojiLabels(chartData, false)...)))
+	return sankey, nil
+}
+
+// genSankey turns the grouped rows into a flow across the chart's columns: the
+// y categories into the x categories, and on into the z categories where the
+// grouping has a third stage.
+//
+// The tail of a column is dropped rather than rolled into an "Other" node. Two
+// "Other"s would be one node by name — a sankey identifies a node by its name —
+// and so a band from one column's leftovers to the next column's leftovers
+// would be an edge from that node to itself, which is a cycle and lays out as
+// nothing. The note says what was left out.
+func genSankey(chartData []*ChartData) (nodes []opts.SankeyNode, links []opts.SankeyLink, note string) {
+	columns := sankeyColumns(chartData)
+
+	// What each column's categories are worth, so the largest few can be kept.
+	totals := make([]map[string]float64, columns)
+	for column := range totals {
+		totals[column] = map[string]float64{}
+	}
+	for _, d := range chartData {
+		for column, name := range sankeyPath(d, columns) {
+			totals[column][name] += d.Value
+		}
+	}
+
+	// The largest few of each column, and then the cycle guard. A name an
+	// earlier column has already taken is given up by the later one: the same
+	// name in two columns is one node with a band leaving it that arrives back
+	// in a column the flow has already passed, which is a cycle the layout
+	// cannot resolve and draws as nothing. With two columns that is the person
+	// whose display name is exactly a channel's name; with three there are
+	// three pairs of columns it can happen between. Either way the columns hold
+	// different kinds of thing, so it is rare, and worth surviving rather than
+	// blanking the chart over.
+	kept := make([][]string, columns)
+	taken := map[string]bool{}
+	var collided int
+	for column := range kept {
+		limit := sankeyNodes
+		if column > 0 && columns > 2 {
+			limit = sankeyStageNodes
+		}
+		kept[column] = slices.DeleteFunc(topNKeys(totals[column], limit),
+			func(name string) bool {
+				if taken[name] {
+					collided++
+					return true
+				}
+				return false
+			})
+		for _, name := range kept[column] {
+			taken[name] = true
+		}
+	}
+
+	// Summed rather than assigned: the rows are already one per path, but
+	// shortenLabels can cut two long names to the same sixteen characters, and
+	// two links between the same pair of nodes draw on top of each other.
+	//
+	// A row counts only where every one of its stages survived the cap. Taking
+	// the part of a path whose two ends both happen to be drawn would leave a
+	// middle node with more arriving than leaves it, which ECharts draws as a
+	// band that stops in mid-air — and what stopped there is rows that are not
+	// on the chart to be seen. This way every band runs the whole way across.
+	flows := make([]map[string]map[string]float64, columns-1)
+	for gap := range flows {
+		flows[gap] = map[string]map[string]float64{}
+	}
+	for _, d := range chartData {
+		path := sankeyPath(d, columns)
+		if !keptPath(path, kept) {
+			continue
+		}
+		for gap := range flows {
+			if flows[gap][path[gap]] == nil {
+				flows[gap][path[gap]] = map[string]float64{}
+			}
+			flows[gap][path[gap]][path[gap+1]] += d.Value
+		}
+	}
+
+	used := map[string]bool{}
+	for gap, flow := range flows {
+		for _, source := range kept[gap] {
+			for _, target := range kept[gap+1] {
+				value := flow[source][target]
+				if value <= 0 {
+					continue
+				}
+				used[source], used[target] = true, true
+				links = append(links, opts.SankeyLink{
+					Source: source, Target: target, Value: float32(value),
+				})
+			}
+		}
+	}
+
+	// Only the nodes something actually flows through. A node with no band is
+	// drawn as a bare rectangle with a name beside it, which reads as a
+	// category whose value is too small to see rather than one that was cut.
+	drawn := make([]int, columns)
+	for column, names := range kept {
+		depth := column
+		for _, name := range names {
+			if !used[name] {
+				continue
+			}
+			drawn[column]++
+			// Every node is pinned to the column it was counted in. Left to
+			// itself ECharts works a column out from the links, and nodeAlign
+			// defaults to "justify", which puts any node with nothing leaving
+			// it in the last column of the chart — so a person in the middle
+			// of a chain would be drawn among the channels at the end of it
+			// the moment a band stopped there. None does, because a band only
+			// counts if it runs the whole way across, but which column a node
+			// belongs to is a fact about the grouping and should not rest on
+			// that.
+			nodes = append(nodes, opts.SankeyNode{Name: name, Depth: &depth})
+		}
+	}
+
+	cuts := make([]string, columns)
+	for column := range cuts {
+		cuts[column] = truncated(drawn[column], len(totals[column]),
+			sankeyNoun(column, columns))
+	}
+	note = showing(cuts...)
+	if collided > 0 {
+		note = subtitle(note, fmt.Sprintf("%d name in more than one column, dropped", collided))
+	}
+	return nodes, links, note
+}
+
+// sankeyColumns is how many columns the rows describe.
+//
+// Read from the rows rather than taken from the grouping, because genSankey is
+// handed nothing else, and because a flow whose third stage came back empty on
+// every row is a two-column chart whatever the menu called it.
+func sankeyColumns(chartData []*ChartData) int {
+	for _, d := range chartData {
+		if d.ZLabel != "" {
+			return 3
+		}
+	}
+	return 2
+}
+
+// sankeyPath is one row's name in each column, or nothing when the row cannot
+// be placed in the flow at all: an empty label is a node with no name, and a
+// value of zero or less is a band with no width.
+func sankeyPath(d *ChartData, columns int) []string {
+	if d.Value <= 0 {
+		return nil
+	}
+	path := []string{d.YLabel, d.XLabel, d.ZLabel}[:columns]
+	for _, name := range path {
+		if name == "" {
+			return nil
+		}
+	}
+	return path
+}
+
+// keptPath reports whether every stage of a path survived its column's cap. A
+// row that could not be placed at all has no path and is not kept.
+func keptPath(path []string, kept [][]string) bool {
+	if len(path) == 0 {
+		return false
+	}
+	for column, name := range path {
+		if !slices.Contains(kept[column], name) {
+			return false
+		}
+	}
+	return true
+}
+
+// sankeyNoun names one column's categories for the truncation note. The two
+// ends of a flow are where it comes from and where it ends up; a column in
+// between is somewhere it passes through on the way.
+func sankeyNoun(column, columns int) string {
+	switch column {
+	case 0:
+		return "sources"
+	case columns - 1:
+		return "destinations"
+	default:
+		return "stops"
+	}
+}
+
+// generateWordCloudChart sizes each category's name by its value.
+func (c *ChartTracker) generateWordCloudChart(chartData []*ChartData, title string, notes []string) *charts.WordCloud {
+	cloud := charts.NewWordCloud()
+	// A word cloud is not an ECharts series: it comes from a plugin, and
+	// go-echarts reaches for a build of it that only works against ECharts 4,
+	// pulling in a second copy of the whole library to run it. That cannot
+	// stand on the debug page, where every chart shares one set of script tags
+	// — whichever copy loads last is the one window.echarts refers to, so
+	// either the word clouds draw nothing or every other chart is quietly drawn
+	// by a library five major versions old. Swapped here for the plugin's own
+	// ECharts 5 build. See wordCloudPlugin.
+	cloud.JSAssets.Remove(opts.CompatibleEchartsJS)
+	cloud.JSAssets.Remove(wordCloudLegacyPlugin)
+	cloud.AddCustomizedJSAssets(wordCloudPlugin)
+
+	cloud.SetGlobalOptions(append(baseOptions(title, subtitle(notes...)), noLegend())...)
+
+	words := genWordCloud(chartData)
+	// Before the series is added: the substitution changes the names the
+	// plugin lays out, so it has to happen while the words are still ours.
+	emoji := swapWordCloudEmoji(words, c.emojiLabels(chartData, true))
+	cloud.AddSeries(c.metricLabel(), words,
+		charts.WithWorldCloudChartOpts(opts.WordCloudChart{
+			Shape: "circle",
+			// The largest name is six times the smallest. The bottom of the
+			// range is where a name stops being readable once Discord has
+			// scaled the image; the top is what makes the cloud fill its box,
+			// since the plugin lays words out from the middle and stops once
+			// they all fit — at a lower ceiling eighty words sit in a huddle in
+			// the centre with white space all round them.
+			SizeRange: []float32{14, 86},
+			// Horizontal only. Rotated words pack tighter, but a cloud of a
+			// server's vocabulary is read, not admired, and turning a quarter
+			// of it on its side doubles the work of reading it.
+			RotationRange: []float32{0, 0},
+		}))
+	applyJS(cloud, wordCloudBoxJS(words), emoji)
+	return cloud
+}
+
+// wordCloudBoxJS places the cloud on the canvas and colours it.
+//
+// Both go through a merging setOption for the same reason the network chart's
+// box does — see seriesBoxJS — and both have to, for reasons of the plugin's
+// own. It takes its area from left/top/width/height and ignores right and
+// bottom, so the usual four margins put the cloud off centre. And its colour is
+// a callback, which go-echarts writes into textStyle.normal, where ECharts 5
+// does not look: left alone every word comes out the same shade of blue.
+func wordCloudBoxJS(words []opts.WordCloudData) string {
+	low, high := math.Inf(1), math.Inf(-1)
+	for _, word := range words {
+		value, ok := word.Value.(float64)
+		if !ok {
+			continue
+		}
+		low, high = math.Min(low, value), math.Max(high, value)
+	}
+	if math.IsInf(low, 1) || high <= low {
+		// One word, or none. Nothing to shade against, so everything takes the
+		// dark end rather than dividing by zero.
+		low, high = 0, 1
+	}
+
+	// Darker the more often the word was used, from one hue, rather than the
+	// plugin's own default of a different random colour per word. A random
+	// colour is a difference the reader can see and cannot account for; this
+	// one says the same thing the size does, which is what makes a cloud of a
+	// hundred words skimmable rather than merely dense.
+	//
+	// Square-rooted because word counts are not spread evenly: the top word
+	// here is said five times as often as the tenth and fifty times as often as
+	// the eightieth, so a linear ramp leaves everything but the first few at
+	// the palest end.
+	return fmt.Sprintf(`%%MY_ECHARTS%%.setOption({series:[{
+		left:"6%%", top:"17%%", width:"88%%", height:"78%%",
+		textStyle:{color:function(p){
+			var t=Math.sqrt(Math.max(0,Math.min(1,(p.value-%[1]f)/%[2]f)));
+			var a=[160,174,222], b=[49,68,140], o=[];
+			for(var i=0;i<3;i++){o.push(Math.round(a[i]+(b[i]-a[i])*t));}
+			return "rgb("+o.join(",")+")";
+		}}
+	}]});`, low, high-low)
+}
+
+// genWordCloud turns the rows into sized names.
+//
+// Zero and negative values are dropped: the plugin maps a value onto a font
+// size, and a word with nothing behind it would still be drawn at the bottom of
+// the range, where it looks exactly like a word that was said a few times.
+func genWordCloud(chartData []*ChartData) (rs []opts.WordCloudData) {
+	for _, d := range chartData {
+		if d.Value <= 0 || d.XLabel == "" {
+			continue
+		}
+		rs = append(rs, opts.WordCloudData{Name: d.XLabel, Value: d.Value})
+	}
+	return
 }

@@ -73,9 +73,15 @@ const pcaIterations = 60
 // There is no attempt at UMAP or t-SNE here. Both would show tighter clusters,
 // and neither has a maintained pure-Go implementation; PCA's weakness is that it
 // is linear, so expect broad neighbourhoods rather than crisp islands.
-func projectTo2D(vectors [][]float32) []Point {
+//
+// explained is the share of the data's spread the two axes carry, which for
+// sentence embeddings is small. It is reported rather than hidden: a reader
+// looking at a flat cloud of dots is entitled to know that the picture is two
+// directions out of hundreds, and that two points sitting together in it are
+// not necessarily close.
+func projectTo2D(vectors [][]float32) (points []Point, explained float64) {
 	if len(vectors) == 0 {
-		return nil
+		return nil, 0
 	}
 	dim := len(vectors[0])
 
@@ -83,6 +89,9 @@ func projectTo2D(vectors [][]float32) []Point {
 	// which for embeddings is one dominant blob and tells you nothing.
 	centre := mean(vectors)
 	rows := make([][]float64, 0, len(vectors))
+	// The spread of the data before any of it is thrown away, so the caller
+	// can be told how much of it the two axes actually carry.
+	var total float64
 	for _, v := range vectors {
 		if len(v) != dim {
 			continue
@@ -90,6 +99,7 @@ func projectTo2D(vectors [][]float32) []Point {
 		row := make([]float64, dim)
 		for i, x := range v {
 			row[i] = float64(x) - float64(centre[i])
+			total += row[i] * row[i]
 		}
 		rows = append(rows, row)
 	}
@@ -108,14 +118,19 @@ func projectTo2D(vectors [][]float32) []Point {
 	}
 	second := topComponent(rows, dim)
 
-	points := make([]Point, len(rows))
+	points = make([]Point, len(rows))
+	var kept float64
 	for i, row := range rows {
 		// scores[i] was taken before deflation, so it is still the first
 		// component's coordinate; the row itself is now deflated, which is
 		// exactly what the second coordinate should be measured against.
 		points[i] = Point{X: scores[i], Y: dot(row, second)}
+		kept += points[i].X*points[i].X + points[i].Y*points[i].Y
 	}
-	return points
+	if total > 0 {
+		explained = kept / total
+	}
+	return points, explained
 }
 
 // topComponent returns the leading right singular vector of rows by power

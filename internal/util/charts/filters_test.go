@@ -62,10 +62,9 @@ func seedFiltered(t *testing.T) {
 
 func filteredRows(t *testing.T, c *ChartTracker) ([]*ChartData, error) {
 	t.Helper()
-	if c.Metric.Category == "semantic" {
-		return c.semanticData(nil)
-	}
-	return c.getDebugData()
+	// A nil client is what the debug paths use too: the name resolver falls
+	// back to raw ids, which is what these assertions are written against.
+	return c.getData(nil)
 }
 
 func total(data []*ChartData) float64 {
