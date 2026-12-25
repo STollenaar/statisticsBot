@@ -11,7 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.3
 	github.com/bwmarrin/discordgo v0.29.0
-	github.com/chromedp/chromedp v0.24.9
+	github.com/chromedp/chromedp v0.25.0
 	github.com/disgoorg/disgo v0.21.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
