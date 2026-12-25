@@ -16,7 +16,6 @@ require (
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/go-echarts/go-echarts/v2 v2.7.3
-	github.com/go-echarts/snapshot-chromedp v0.0.5
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
 	github.com/klauspost/compress v1.21.0

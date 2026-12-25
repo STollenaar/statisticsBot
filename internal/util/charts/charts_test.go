@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-echarts/snapshot-chromedp/render"
 	"github.com/stollenaar/statisticsbot/internal/database"
 	"github.com/stollenaar/statisticsbot/internal/embeddings"
 )
@@ -650,7 +649,7 @@ func TestEmojiOptionIsWellFormed(t *testing.T) {
 
 // browserTimeout bounds a screenshot attempt.
 //
-// The skips below rely on MakeChartSnapshot returning an error when no browser
+// The skips below rely on snapshotChart returning an error when no browser
 // is usable, which it does for a missing binary. A browser that starts and then
 // never reports the page ready instead leaves chromedp waiting — a broken snap
 // install on the author's workstation does exactly that — and the test hung for
@@ -708,7 +707,7 @@ func colouredPixels(t *testing.T, path string) (coloured, w, h int) {
 func TestEmojiActuallyPaints(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "chart.png")
 	html := barWithEmoji(t)
-	snapshot(t, func() error { return render.MakeChartSnapshot(html, out) })
+	snapshot(t, func() error { return snapshotChart(html, out) })
 	magenta, w, h := magentaPixels(t, out)
 	t.Logf("screenshot %dx%d, magenta pixels: %d", w, h, magenta)
 	if magenta == 0 {
@@ -810,7 +809,7 @@ func TestWordCloudEmojiActuallyPaints(t *testing.T) {
 	c := cloudWithEmoji(t)
 	out := filepath.Join(t.TempDir(), "cloud.png")
 	html := c.generateWordCloudChart(cloudData(), "test", nil).RenderContent()
-	snapshot(t, func() error { return render.MakeChartSnapshot(html, out) })
+	snapshot(t, func() error { return snapshotChart(html, out) })
 	magenta, w, h := magentaPixels(t, out)
 	t.Logf("screenshot %dx%d, magenta pixels: %d", w, h, magenta)
 	if magenta == 0 {

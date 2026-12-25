@@ -18,7 +18,6 @@ import (
 	"github.com/go-echarts/go-echarts/v2/charts"
 	"github.com/go-echarts/go-echarts/v2/components"
 	"github.com/go-echarts/go-echarts/v2/opts"
-	"github.com/go-echarts/snapshot-chromedp/render"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
@@ -104,7 +103,7 @@ func (c *ChartTracker) renderTo(data []*ChartData, title, path string) error {
 	if err != nil {
 		return err
 	}
-	return render.MakeChartSnapshot(chart.RenderContent(), path)
+	return snapshotChart(chart.RenderContent(), path)
 }
 
 // selectionError is a failure the user can fix by choosing differently: an

@@ -66,20 +66,28 @@ func TestDebugPageDrawsEveryChart(t *testing.T) {
 	ctx, cancel = context.WithTimeout(ctx, browserTimeout)
 	defer cancel()
 
-	var containers int
-	var painted []float64
-	err = chromedp.Run(ctx,
+	if _, err := chromedp.Run(ctx, chromedp.Steps(
 		chromedp.Navigate("file://"+path),
 		// The charts initialise as the page's scripts run; there is no single
 		// event that says they all have.
 		chromedp.Sleep(10*time.Second),
-		chromedp.Evaluate(`document.querySelectorAll('div[_echarts_instance_]').length`, &containers),
-		// How much of each canvas is not blank white, in the same order as the
-		// combinations. A canvas that exists and has a size is not the same as
-		// a chart: an option ECharts cannot lay out leaves a correctly sized
-		// white rectangle. Reading the pixels is the only way to tell from
-		// outside the browser.
-		chromedp.Evaluate(`(function(){
+	)); err != nil {
+		t.Skipf("no usable browser: %v", err)
+	}
+
+	containers, err := chromedp.Run(ctx,
+		chromedp.Evaluate[int](`document.querySelectorAll('div[_echarts_instance_]').length`))
+	if err != nil {
+		t.Fatalf("counting the charts: %v", err)
+	}
+
+	// How much of each canvas is not blank white, in the same order as the
+	// combinations. A canvas that exists and has a size is not the same as a
+	// chart: an option ECharts cannot lay out leaves a correctly sized white
+	// rectangle. Reading the pixels is the only way to tell from outside the
+	// browser.
+	painted, err := chromedp.Run(ctx,
+		chromedp.Evaluate[[]float64](`(function(){
 			var out=[];
 			document.querySelectorAll('div[_echarts_instance_]').forEach(function(d){
 				var c=d.querySelector('canvas');
@@ -94,10 +102,9 @@ func TestDebugPageDrawsEveryChart(t *testing.T) {
 				out.push(ink/(c.width*c.height));
 			});
 			return out;
-		})()`, &painted),
-	)
+		})()`))
 	if err != nil {
-		t.Skipf("no usable browser: %v", err)
+		t.Fatalf("reading the canvases: %v", err)
 	}
 
 	if containers != len(combos) {
