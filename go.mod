@@ -11,7 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.3
 	github.com/bwmarrin/discordgo v0.29.0
-	github.com/chromedp/chromedp v0.24.8
+	github.com/chromedp/chromedp v0.24.9
 	github.com/disgoorg/disgo v0.21.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
@@ -42,7 +42,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3 // indirect
 	github.com/aws/smithy-go v1.32.0 // indirect
-	github.com/chromedp/cdproto v0.161.4 // indirect
+	github.com/chromedp/cdproto v0.162.7 // indirect
 	github.com/chromedp/sysutil v1.1.0 // indirect
 	github.com/disgoorg/godave v0.3.0 // indirect
 	github.com/disgoorg/json/v2 v2.0.0 // indirect
