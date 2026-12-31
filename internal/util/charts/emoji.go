@@ -3,7 +3,6 @@ package charts
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/go-echarts/go-echarts/v2/opts"
 	"github.com/stollenaar/statisticsbot/internal/database"
@@ -36,44 +35,7 @@ const emojiLabelSize = 20
 // setOption merges into the existing option, so the formatter and rich styles
 // can be attached to an axis that was otherwise configured normally.
 //
-// The image itself has to be inline. The renderer is headless Chrome loading a
-// file:// page, so a cdn.discordapp.com URL would be a network fetch racing the
-// screenshot. database.CustomEmojiCache already holds the bytes base64-encoded
-// (fetched once by FetchDiscordEmojiImage and persisted in the emojis table), so
-// a data URI costs nothing at render time.
-
-// emojiDataURI returns a data URI for a guild custom emoji, and reports whether
-// the guild has one by that name.
-func emojiDataURI(name string) (string, bool) {
-	encoded, ok := database.CustomEmojiCache[strings.Trim(name, ":")]
-	if !ok || encoded == "" {
-		return "", false
-	}
-	return "data:" + sniffImageMIME(encoded) + ";base64," + encoded, true
-}
-
-// sniffImageMIME identifies an image from the start of its base64 encoding.
-//
-// The cache stores bytes without recording a type, and animated emoji are GIFs
-// while the rest are PNGs. Chrome will often sniff a mislabelled data URI
-// anyway, but not dependably, so the type is taken from the payload. Base64
-// encodes three bytes to four characters, so a fixed prefix of the bytes is a
-// fixed prefix of the encoding, and these magic numbers are all long enough to
-// survive that alignment.
-func sniffImageMIME(encoded string) string {
-	switch {
-	case strings.HasPrefix(encoded, "R0lGOD"): // GIF87a / GIF89a
-		return "image/gif"
-	case strings.HasPrefix(encoded, "iVBORw0KGgo"): // \x89PNG\r\n\x1a\n
-		return "image/png"
-	case strings.HasPrefix(encoded, "/9j/"): // JPEG SOI + JFIF
-		return "image/jpeg"
-	case strings.HasPrefix(encoded, "UklGR"): // RIFF (WebP)
-		return "image/webp"
-	default:
-		return "image/png"
-	}
-}
+// The image itself has to be inline; see database.EmojiDataURI.
 
 // richImageStyle is one ECharts rich-text style holding a single image.
 type richImageStyle struct {
@@ -99,7 +61,7 @@ func emojiRich(labels []string) (markers map[string]string, styles map[string]ri
 		if _, seen := markers[label]; seen {
 			continue
 		}
-		uri, found := emojiDataURI(label)
+		uri, found := database.EmojiDataURI(label)
 		if !found {
 			continue
 		}
@@ -198,7 +160,7 @@ func swapWordCloudEmoji(words []opts.WordCloudData, allowed []string) string {
 		if !onAxis[word.Name] {
 			continue
 		}
-		uri, found := emojiDataURI(word.Name)
+		uri, found := database.EmojiDataURI(word.Name)
 		if !found {
 			continue
 		}

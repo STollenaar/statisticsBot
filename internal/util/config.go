@@ -89,6 +89,18 @@ type Config struct {
 	// message in the guild, so the insecure path has to be asked for out loud
 	// rather than being what happens when a variable is missing.
 	BACKUP_ENCRYPTION string
+
+	// WRAPPED_UTC_OFFSET is how many hours ahead of the stored timestamps the
+	// server's own day runs, so -5 for a mostly US-Eastern guild.
+	//
+	// Discord sends timestamps in UTC and nothing here converts them, so an
+	// hour-of-day statistic is in UTC unless this says otherwise. That is
+	// invisible in a chart, where the shape is the point, but a Wrapped puts a
+	// number in words — "the server comes alive at 20:00" — and in UTC that
+	// number is simply wrong. One guild per deployment, so one offset is
+	// enough; daylight saving is ignored, being an hour's error for part of
+	// the year against a whole day's rhythm.
+	WRAPPED_UTC_OFFSET int
 }
 
 var (
@@ -144,6 +156,7 @@ func init() {
 		QUACK_DISABLE_SSL:          os.Getenv("QUACK_DISABLE_SSL"),
 		QUACK_ALLOW_WRITES:         os.Getenv("QUACK_ALLOW_WRITES"),
 		DUCKDB_EXTENSION_DIRECTORY: os.Getenv("DUCKDB_EXTENSION_DIRECTORY"),
+		WRAPPED_UTC_OFFSET:         envInt("WRAPPED_UTC_OFFSET"),
 	}
 	if ConfigFile.TERMINAL_REGEX == "" {
 		ConfigFile.TERMINAL_REGEX = `(\.|,|:|;|\?|!)$`
@@ -253,6 +266,15 @@ func GetOllamaAPIKey() (string, error) {
 func envBool(name string) bool {
 	value, err := strconv.ParseBool(os.Getenv(name))
 	return err == nil && value
+}
+
+// envInt reads a whole number, treating anything unset or unparseable as zero.
+func envInt(name string) int {
+	value, err := strconv.Atoi(os.Getenv(name))
+	if err != nil {
+		return 0
+	}
+	return value
 }
 
 // GetHTTPAuthToken returns the shared token the internal HTTP API requires.

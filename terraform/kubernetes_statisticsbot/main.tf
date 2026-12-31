@@ -136,6 +136,14 @@ resource "kubernetes_deployment" "statisticsbot" {
             value = "/statisticsbot/quack_token"
           }
 
+          # Every timestamp in the database is UTC, which is invisible in a
+          # chart but not in /wrapped, where the hour of the day is written out
+          # in words. This is how far the guild's own day runs from UTC.
+          env {
+            name  = "WRAPPED_UTC_OFFSET"
+            value = "-5"
+          }
+
           port {
             container_port = 8080
             name           = "router"

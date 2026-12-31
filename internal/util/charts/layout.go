@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-echarts/go-echarts/v2/charts"
 	"github.com/go-echarts/go-echarts/v2/opts"
+	"github.com/stollenaar/statisticsbot/internal/database"
 )
 
 // The canvas is a fixed pixel size rather than "100%".
@@ -188,16 +189,16 @@ func shortenLabels(data []*ChartData) []*ChartData {
 	out := make([]*ChartData, len(data))
 	for i, d := range data {
 		row := *d
-		if _, isEmoji := emojiDataURI(row.XLabel); !isEmoji {
+		if _, isEmoji := database.EmojiDataURI(row.XLabel); !isEmoji {
 			row.XLabel = shorten(row.XLabel)
 		}
-		if _, isEmoji := emojiDataURI(row.YLabel); !isEmoji {
+		if _, isEmoji := database.EmojiDataURI(row.YLabel); !isEmoji {
 			row.YLabel = shorten(row.YLabel)
 		}
 		// The third stage of a flow grouping, empty everywhere else. shorten
 		// leaves an empty label empty, so this costs the other groupings
 		// nothing.
-		if _, isEmoji := emojiDataURI(row.ZLabel); !isEmoji {
+		if _, isEmoji := database.EmojiDataURI(row.ZLabel); !isEmoji {
 			row.ZLabel = shorten(row.ZLabel)
 		}
 		out[i] = &row

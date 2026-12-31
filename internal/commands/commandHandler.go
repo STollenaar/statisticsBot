@@ -14,6 +14,7 @@ import (
 	"github.com/stollenaar/statisticsbot/internal/commands/plotcommand"
 	"github.com/stollenaar/statisticsbot/internal/commands/semanticcommand"
 	"github.com/stollenaar/statisticsbot/internal/commands/summarizecommand"
+	"github.com/stollenaar/statisticsbot/internal/commands/wrappedcommand"
 	"github.com/stollenaar/statisticsbot/internal/util"
 )
 
@@ -33,6 +34,7 @@ var (
 		semanticcommand.SemanticCmd,
 		summarizecommand.SummarizeCmd,
 		plotcommand.PlotCmd,
+		wrappedcommand.WrappedCmd,
 	}
 	ApplicationCommands    []discord.ApplicationCommandCreate
 	CommandHandlers        = make(map[string]func(e *events.ApplicationCommandInteractionCreate))
