@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stollenaar/statisticsbot/internal/util"
 )
@@ -45,6 +46,45 @@ func fullYear() *facts {
 		Ghost:         count{Key: "c7", Value: 0, Extra: 3762},
 		EmojiRiser:    count{Key: "shut", Value: 2903, Extra: 2331},
 		TopMessage:    quote{AuthorID: "u6", Content: "Im gonna be a boy dad", Emoji: "⭐", Count: 39},
+		Twins:         pairing{A: "u1", B: "u3", Similarity: 0.94, Of: 861},
+		Loner:         count{Key: "u7", Value: 0.61},
+		Rooms:         pairing{A: "c3", B: "c8", Similarity: 0.91, Of: 1431},
+		OddRoom:       count{Key: "c9", Value: 0.55},
+		Monologue:     count{Key: "u4", Value: 80},
+		MonologueRoom: "c10",
+		Shouter:       count{Key: "u2", Value: 286},
+		Laugher:       count{Key: "u11", Value: 903},
+		Asker:         count{Key: "u12", Value: 1619},
+		Editor:        count{Key: "u1", Value: 962},
+		Rewritten:     count{Key: "u3", Value: 8},
+		Longest:       count{Key: "u8", Value: 3989},
+		SelfReactor:   count{Key: "u13", Value: 16},
+		Silence:       quote{AuthorID: "u11", Content: "anyway thats my piece", Count: 157000},
+		SilenceRoom:   "c11",
+		Necromancer:   count{Key: "u13", Value: 2465280},
+		Catchphrase:   count{Key: "hell yeah", Value: 748, Extra: 29},
+		Jinx:          count{Key: "that is a lot of cheese", Value: 119},
+		BusiestMinute: count{Key: "2026-05-28 16:19", Value: 49},
+		PileOn:        quote{AuthorID: "u11", Content: "I have made a decision", Count: 10},
+		Incident: incident{
+			Channel: "c11", Day: "2026-09-21", Messages: 1338, Typical: 5.5,
+			Opener: quote{AuthorID: "u2", Content: "has anybody else seen this"},
+		},
+		Argument: argument{
+			Channel: "c2", A: "u8", B: "u14", Messages: 137, Minutes: 77,
+		},
+		CoverUp: coverUp{
+			AuthorID: "u15", Versions: 4,
+			First: "le coq au Chocolat",
+			Last:  "le coq au Chocolat avec le sauce jack",
+		},
+		Topics: []topic{
+			{Label: "message · discord · server", Share: 0.09},
+			{Label: "days · sleep · hours", Share: 0.09},
+			{Label: "money · credit · price", Share: 0.08},
+			{Label: "logo · change · buttons", Share: 0.07},
+			{Label: "funding · companies · company", Share: 0.06},
+		},
 	}
 	return f
 }
@@ -81,7 +121,11 @@ func TestFullYearFillsEveryCard(t *testing.T) {
 		"THE YEAR IN NUMBERS", "MONTH BY MONTH", "THE LOUDEST DAY",
 		"THE SERVER CLOCK", "WHO DID THE TALKING", "THE LONGEST STREAK",
 		"HOW THE SERVER SOUNDED", "EMOJI OF THE YEAR", "WHERE IT HAPPENED",
-		"WORD OF THE YEAR", "THE MOST-LIKED MESSAGE", "THE AWARDS",
+		"WORD OF THE YEAR", "THE MOST-LIKED MESSAGE",
+		"WHAT THE SERVER KEPT COMING BACK TO", "TWO OF A KIND",
+		"ROOMS THAT RHYME", "THE MONOLOGUE", "THE AWARDS", "ODDS AND ENDS",
+		"STRANGE SCENES", "THE INCIDENT", "THE ARGUMENT", "THE COVER-UP",
+		"AND THEN NOTHING", "WHAT THE SERVER KEPT SAYING",
 	}
 	var got []string
 	for _, card := range cards {
@@ -119,6 +163,12 @@ func personalYear() *facts {
 	f.UserID = "u1"
 	f.Rank, f.RankOf = 4, 63
 	f.People = 1
+	// The comparisons between people survive into a personal Wrapped as one
+	// ranking of everybody else; the ones between channels do not survive at
+	// all.
+	f.Twins, f.Loner = pairing{}, count{}
+	f.Rooms, f.OddRoom = pairing{}, count{}
+	f.Counterparts = named("other", 12, 0.95)
 	return f
 }
 
@@ -127,11 +177,19 @@ func personalYear() *facts {
 // one of them — the queries behind them would be that person against
 // themselves.
 func TestPersonalDeckDropsWhatIsNotAboutYou(t *testing.T) {
+	var light bool
 	for _, card := range deck(personalYear(), resolver()) {
 		switch card.Eyebrow {
-		case "WHO DID THE TALKING", "THE AWARDS":
+		case "WHO DID THE TALKING", "THE AWARDS", "TWO OF A KIND", "ROOMS THAT RHYME":
 			t.Errorf("a personal Wrapped should not have the %q card", card.Eyebrow)
+		case "YOUR TRACK RECORD", "ODDS AND ENDS", "THE MONOLOGUE":
+			light = true
 		}
+	}
+	// It loses the comparisons, but it must not lose the jokes: a personal
+	// Wrapped of nothing but its own totals is a performance review.
+	if !light {
+		t.Error("a personal Wrapped has none of the light cards")
 	}
 }
 
@@ -167,7 +225,9 @@ func TestThinYearDropsCards(t *testing.T) {
 		switch card.Eyebrow {
 		case "MONTH BY MONTH", "THE SERVER CLOCK", "THE LONGEST STREAK",
 			"HOW THE SERVER SOUNDED", "EMOJI OF THE YEAR", "WORD OF THE YEAR",
-			"THE MOST-LIKED MESSAGE", "THE AWARDS":
+			"THE MOST-LIKED MESSAGE", "THE AWARDS", "TWO OF A KIND",
+			"ROOMS THAT RHYME", "WHAT THE SERVER KEPT COMING BACK TO",
+			"THE MONOLOGUE", "ODDS AND ENDS":
 			t.Errorf("a year with no %s data still drew that card", card.Eyebrow)
 		}
 	}
@@ -210,6 +270,76 @@ func TestOrdinal(t *testing.T) {
 		if got := ordinal(n); got != want {
 			t.Errorf("ordinal(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// TestPersonalDeckRanksEverybodyElse: the server's closest-pair card has no
+// meaning scoped to one person, so it becomes a ranking of everyone against
+// them, and the nearest one is the headline rather than the first row.
+func TestPersonalDeckRanksEverybodyElse(t *testing.T) {
+	for _, card := range deck(personalYear(), resolver()) {
+		if card.Eyebrow != "YOU SOUND LIKE" {
+			continue
+		}
+		if card.Headline != "other1" {
+			t.Errorf("headline is %q, want the nearest person", card.Headline)
+		}
+		if len(card.Rows) == 0 || card.Rows[0].Rank != 2 {
+			t.Errorf("runners-up start at %+v, want rank 2", card.Rows)
+		}
+		for _, row := range card.Rows {
+			if row.Label == card.Headline {
+				t.Error("the nearest person is both the headline and a row")
+			}
+			// A bar here would be four identical bars or a hairsbreadth
+			// stretched to look like a landslide; see the card.
+			if row.Share != 0 {
+				t.Errorf("row %q was given a bar: %v", row.Label, row.Share)
+			}
+		}
+		return
+	}
+	t.Error("a personal Wrapped has no counterpart card")
+}
+
+// TestDefaultYear: the command ran for the first time at 00:49 on the first of
+// January and reported that nothing had been posted, because the year it
+// defaulted to was forty-nine minutes old.
+func TestDefaultYear(t *testing.T) {
+	for _, c := range []struct {
+		when time.Time
+		want int
+	}{
+		{time.Date(2027, time.January, 1, 0, 49, 0, 0, time.UTC), 2026},
+		{time.Date(2027, time.January, 31, 23, 59, 0, 0, time.UTC), 2026},
+		{time.Date(2027, time.February, 1, 0, 0, 0, 0, time.UTC), 2027},
+		{time.Date(2027, time.December, 31, 23, 0, 0, 0, time.UTC), 2027},
+	} {
+		if got := DefaultYear(c.when); got != c.want {
+			t.Errorf("on %s the default year is %d, want %d",
+				c.when.Format("2 Jan 15:04"), got, c.want)
+		}
+	}
+}
+
+// TestDaysSoFar: a year in progress has fewer days in it than the calendar
+// says, and counting against 365 in March reports a busy server as having been
+// quiet for ten months.
+func TestDaysSoFar(t *testing.T) {
+	if got := (Options{Year: 2024}).daysSoFar(); got != 366 {
+		t.Errorf("a finished leap year has %d days so far, want 366", got)
+	}
+	if got := (Options{Year: 1999}).daysSoFar(); got != 365 {
+		t.Errorf("a finished year has %d days so far, want 365", got)
+	}
+	// A year that has not started cannot have had none of it elapse, because a
+	// zero would be divided by somewhere else.
+	if got := (Options{Year: time.Now().Year() + 5}).daysSoFar(); got != 1 {
+		t.Errorf("an unstarted year has %d days so far, want 1", got)
+	}
+	now := (Options{Year: time.Now().Year()}).daysSoFar()
+	if now < 1 || now > 366 {
+		t.Errorf("this year has %d days so far, which is not a number of days", now)
 	}
 }
 

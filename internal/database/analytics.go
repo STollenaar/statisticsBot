@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -139,8 +140,38 @@ func GroupCentroids(guildID, group string, start, end time.Time, model string, s
 // far less again once a user or channel filter was added. The subquery makes
 // the sample the last thing that happens.
 func SampleEmbeddings(guildID string, start, end time.Time, model string, limit int, scope Scope) ([]SampledEmbedding, error) {
+	return sampleEmbeddings(guildID, start, end, model, limit, scope, "")
+}
+
+// RepeatableSampleEmbeddings takes the same sample every time it is asked the
+// same question, which SampleEmbeddings deliberately does not.
+//
+// For a cloud of points the difference does not matter and a fresh sample is
+// better. For a Wrapped it does: the sample is reduced to five topics written
+// out in words, and a reader who runs the command twice and gets two different
+// answers about their own year has every reason to believe neither.
+//
+// Not reservoir sampling with REPEATABLE, which was tried first and is only
+// repeatable inside one session: the scan runs on several threads and which
+// rows reach the reservoir in which order differs between processes, so two
+// runs of the bot sampled differently however the seed was set. Ordering by a
+// hash of the message id is deterministic everywhere, is as arbitrary a choice
+// of messages as a random one, and on a year of this size costs under a
+// second — the sort is a top-N heap, not a sort of the table.
+func RepeatableSampleEmbeddings(guildID string, start, end time.Time, model string, limit int, scope Scope, seed int) ([]SampledEmbedding, error) {
+	return sampleEmbeddings(guildID, start, end, model, limit, scope, fmt.Sprint(seed))
+}
+
+func sampleEmbeddings(guildID string, start, end time.Time, model string, limit int, scope Scope, seed string) ([]SampledEmbedding, error) {
 	if limit <= 0 || limit > maxAnalyticsRows {
 		limit = maxAnalyticsRows
+	}
+	// Seeded callers get a stable, arbitrary slice; everyone else gets a fresh
+	// reservoir sample, for the reasons in the two doc comments above.
+	pick := fmt.Sprintf(") USING SAMPLE reservoir(%d ROWS)", limit)
+	if seed != "" {
+		pick = fmt.Sprintf(" ORDER BY hash(m.id || '%s') LIMIT %d)",
+			strings.ReplaceAll(seed, "'", "''"), limit)
 	}
 	query := fmt.Sprintf(`
 		SELECT * FROM (
@@ -152,7 +183,7 @@ func SampleEmbeddings(guildID string, start, end time.Time, model string, limit 
 			WHERE m.guild_id = ? AND e.model = ?
 			  AND m.date BETWEEN ? AND ?
 			  AND m.content IS NOT NULL AND m.content != ''%s
-		) USING SAMPLE reservoir(%d ROWS)`, scope.Clause("m", ""), limit)
+		%s`, scope.Clause("m", ""), pick)
 
 	rows, err := duckdbClient.Query(query, guildID, model, start, end)
 	if err != nil {

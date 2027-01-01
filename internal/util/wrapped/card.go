@@ -103,9 +103,13 @@ type Bar struct {
 // They run warm to cool and back rather than being picked per card, so that a
 // Wrapped read in order moves through colour instead of flickering between
 // unrelated hues.
+// Twenty-four of them, which is one more than the longest deck: a Wrapped that
+// wrapped around would put two reds next to each other in the middle of it.
 var palette = []string{
-	"#ff6b6b", "#ffa94d", "#ffd43b", "#a9e34b", "#38d9a9",
-	"#4dabf7", "#748ffc", "#b197fc", "#f783ac", "#ff8787",
+	"#ff6b6b", "#ff922b", "#ffa94d", "#ffc078", "#ffd43b", "#e9e64b",
+	"#c0eb75", "#a9e34b", "#94d82d", "#51cf66", "#38d9a9", "#20c997",
+	"#12b886", "#22b8cf", "#3bc9db", "#4dabf7", "#748ffc", "#9775fa",
+	"#b197fc", "#da77f2", "#e599f7", "#f06595", "#f783ac", "#ff8787",
 }
 
 // pct renders a share as a CSS percentage, clamped, because a bar wider than
@@ -156,6 +160,9 @@ var cardTemplate = template.Must(template.New("card").Funcs(template.FuncMap{
   }
   /* Steps down a size at a time so a word-of-the-year card and a
      six-figure-count card both fill the same space. */
+  /* No card put a figure under a quote until the silence card did, and with
+     the headline's own line-height the two sat on top of each other. */
+  .quote + .headline { margin-top: 28px; }
   .headline.long { font-size: 104px; }
   .headline.longer { font-size: 72px; }
   .emoji { font-family: "Noto Color Emoji", "DejaVu Sans", sans-serif; }
@@ -166,6 +173,10 @@ var cardTemplate = template.Must(template.New("card").Funcs(template.FuncMap{
      text itself is never doctored. */
   .quote { font-size: 56px; font-weight: bold; line-height: 1.26;
            letter-spacing: -0.01em; word-break: break-word; }
+  /* A short quote at the standard size leaves two thirds of the card empty.
+     The catchphrase card is usually three words, and "hell yeah" set small in
+     the middle of all that dark reads as a mistake rather than as the answer. */
+  .quote.short { font-size: 96px; line-height: 1.12; letter-spacing: -0.02em; }
   .quote::before { content: "\201C"; }
   .quote::after { content: "\201D"; }
   .lines { margin-top: 36px; font-size: 32px; line-height: 1.5; opacity: 0.9; }
@@ -176,8 +187,14 @@ var cardTemplate = template.Must(template.New("card").Funcs(template.FuncMap{
   .row .fill { position: absolute; inset: 0; background: var(--accent); opacity: 0.26; }
   .row .text { position: relative; display: flex; align-items: center;
                justify-content: space-between; font-size: 32px; }
-  .row .name { display: flex; align-items: center; gap: 14px;
-               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .name { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  /* The label ellipsises, not the .name around it: .name is a flex container,
+     and text-overflow does nothing to a flex container's children, so a label
+     too long for its row used to be cut off mid-word with no ellipsis to say
+     so. min-width: 0 on both, or a flex item refuses to shrink under its own
+     content and the row pushes its value off the card instead. */
+  .row .label { min-width: 0; overflow: hidden;
+                text-overflow: ellipsis; white-space: nowrap; }
   /* The rank sits inside the name, which on an emoji card is drawn in the
      emoji face — and that face claims the digits too. Named back explicitly
      so the numbers stay numbers. */
@@ -204,7 +221,7 @@ var cardTemplate = template.Must(template.New("card").Funcs(template.FuncMap{
   <div class="eyebrow">{{ .Eyebrow }}</div>
   <div class="body">
   {{ with .Image }}<div class="image"><img src="{{ . }}" alt=""></div>{{ end }}
-  {{ with .Quote }}<div class="quote">{{ . }}</div>{{ end }}
+  {{ with .Quote }}<div class="quote {{ $.QuoteSize }}">{{ . }}</div>{{ end }}
   {{ with .Headline }}<div class="headline {{ $.HeadlineSize }}{{ if $.Emoji }} emoji{{ end }}">{{ . }}</div>{{ end }}
   {{ with .Unit }}<div class="unit">{{ . }}</div>{{ end }}
   {{ with .Lines }}<div class="lines">
@@ -215,7 +232,7 @@ var cardTemplate = template.Must(template.New("card").Funcs(template.FuncMap{
       <div class="fill" style="width: {{ pct $r.Share }}"></div>
       <div class="text">
         <span class="name{{ if $.Emoji }} emoji{{ end }}">{{ if gt $r.Rank 0 }}<span class="rank">{{ $r.Rank }}</span>{{ end }}
-          {{ with $r.Image }}<img src="{{ . }}" alt="">{{ end }}{{ $r.Label }}</span>
+          {{ with $r.Image }}<img src="{{ . }}" alt="">{{ end }}<span class="label">{{ $r.Label }}</span></span>
         <span class="value">{{ $r.Value }}</span>
       </div>
     </div>{{ end }}
@@ -237,6 +254,7 @@ type cardView struct {
 	Card
 	Width, Height int
 	HeadlineSize  string
+	QuoteSize     string
 }
 
 // HTML renders the card to a page ready to be photographed.
@@ -261,6 +279,7 @@ func (c Card) HTML() ([]byte, error) {
 	if err := cardTemplate.Execute(&out, cardView{
 		Card: c, Width: CardWidth, Height: CardHeight,
 		HeadlineSize: headlineSize(c.Headline),
+		QuoteSize:    quoteSize(c.Quote),
 	}); err != nil {
 		return nil, fmt.Errorf("rendering the %q card: %w", c.Eyebrow, err)
 	}
@@ -282,6 +301,18 @@ func headlineSize(headline string) string {
 	default:
 		return ""
 	}
+}
+
+// quoteSize picks a class for how short the quote is.
+//
+// One step rather than the headline's several, and only upward: a long quote
+// already fills the card, and the case worth handling is the two-word one that
+// does not. The threshold is where a quote stops filling two lines.
+func quoteSize(quote string) string {
+	if quote != "" && len([]rune(quote)) <= 24 {
+		return "short"
+	}
+	return ""
 }
 
 // plural returns the word with an "s" unless there is exactly one of them.

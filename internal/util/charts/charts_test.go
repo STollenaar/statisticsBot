@@ -522,18 +522,10 @@ func TestHeatmapDegenerateData(t *testing.T) {
 	content(t, c, HeatmapChart, nil)
 }
 
-// PCA and k-means on data whose answer is known by construction.
-func TestVectorMath(t *testing.T) {
-	if got := cosine([]float32{1, 0}, []float32{1, 0}); math.Abs(got-1) > 1e-6 {
-		t.Errorf("cosine of a vector with itself = %v, want 1", got)
-	}
-	if got := cosine([]float32{1, 0}, []float32{0, 1}); math.Abs(got) > 1e-6 {
-		t.Errorf("cosine of orthogonal vectors = %v, want 0", got)
-	}
-	if got := cosine([]float32{1, 0}, []float32{1, 0, 0}); got != 0 {
-		t.Errorf("cosine of mismatched lengths = %v, want 0", got)
-	}
-
+// TestProjection checks PCA on data whose answer is known by construction.
+// The cosine and k-means it used to sit beside moved out with them, to
+// internal/util/vector.
+func TestProjection(t *testing.T) {
 	// Collinear points: the leading component must recover the line, so the
 	// projection has to preserve their ordering. Either sign is correct, since
 	// an eigenvector is only defined up to direction.
@@ -557,32 +549,6 @@ func TestVectorMath(t *testing.T) {
 	}
 	if !ascending && !descending {
 		t.Error("projection did not preserve the ordering of collinear points")
-	}
-
-	// Two tight, well-separated blobs must split exactly.
-	var blobs [][]float32
-	for range 15 {
-		blobs = append(blobs, []float32{0, 0})
-	}
-	for range 15 {
-		blobs = append(blobs, []float32{50, 50})
-	}
-	assignments, centroids := kmeans(blobs, 2)
-	if len(centroids) != 2 {
-		t.Fatalf("got %d centroids, want 2", len(centroids))
-	}
-	for i := 1; i < 15; i++ {
-		if assignments[i] != assignments[0] {
-			t.Fatal("split the first blob across clusters")
-		}
-	}
-	for i := 16; i < 30; i++ {
-		if assignments[i] != assignments[15] {
-			t.Fatal("split the second blob across clusters")
-		}
-	}
-	if assignments[0] == assignments[15] {
-		t.Fatal("merged two separated blobs into one cluster")
 	}
 }
 

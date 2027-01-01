@@ -21,6 +21,11 @@ const (
 	// nameFetchTimeout bounds the whole set of fetches for one resolver. An
 	// interaction has fifteen minutes, but a chart that spends ten of them
 	// looking up usernames has already failed at its job.
+	//
+	// The clock starts at the first fetch, not when the resolver is built: a
+	// caller that gathers its data first and labels it afterwards would
+	// otherwise hand every lookup an already-expired deadline and get raw
+	// snowflakes back without a single request leaving the process.
 	nameFetchTimeout = 10 * time.Second
 )
 
@@ -42,7 +47,12 @@ type NameResolver struct {
 	users    map[string]string
 	channels map[string]string
 
-	fetches  int
+	maxFetches int
+	budget     time.Duration
+
+	fetches int
+	// deadline is zero until the first fetch, at which point it becomes
+	// now plus budget.
 	deadline time.Time
 }
 
@@ -52,14 +62,29 @@ type NameResolver struct {
 // and tests pass no client at all.
 func NewNameResolver(client *bot.Client, guildID string) *NameResolver {
 	r := &NameResolver{
-		client:   client,
-		users:    map[string]string{},
-		channels: map[string]string{},
-		deadline: time.Now().Add(nameFetchTimeout),
+		client:     client,
+		users:      map[string]string{},
+		channels:   map[string]string{},
+		maxFetches: maxNameFetches,
+		budget:     nameFetchTimeout,
 	}
 	if id, err := snowflake.Parse(guildID); err == nil {
 		r.guildID = id
 	}
+	return r
+}
+
+// Budget replaces the limits on how much work this resolver will do and
+// restarts its clock, for a caller whose honest worst case is bigger than a
+// chart's. A year in review names sixty-odd people and rooms across seventeen
+// cards and has fifteen minutes of interaction to do it in, so the chart
+// budget would silently truncate it to snowflakes partway down the deck.
+//
+// It returns the resolver so it can be chained onto NewNameResolver.
+func (r *NameResolver) Budget(fetches int, within time.Duration) *NameResolver {
+	r.maxFetches = fetches
+	r.budget = within
+	r.deadline = time.Time{}
 	return r
 }
 
@@ -168,7 +193,12 @@ func (r *NameResolver) parse(id string) (snowflake.ID, bool) {
 
 // mayFetch reports whether another API call is within this resolver's budget.
 func (r *NameResolver) mayFetch() bool {
-	if r.fetches >= maxNameFetches || time.Now().After(r.deadline) {
+	if r.fetches >= r.maxFetches {
+		return false
+	}
+	if r.deadline.IsZero() {
+		r.deadline = time.Now().Add(r.budget)
+	} else if time.Now().After(r.deadline) {
 		return false
 	}
 	r.fetches++

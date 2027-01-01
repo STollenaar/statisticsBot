@@ -33,7 +33,9 @@ func main() {
 	var (
 		guild = flag.String("guild", "497544520695808000", "guild id to wrap")
 		user  = flag.String("user", "", "user id for a personal Wrapped; empty wraps the server")
-		year  = flag.Int("year", time.Now().Year(), "year to wrap")
+		// The same default the command uses, so the tool reproduces what the
+		// bot would do rather than something close to it.
+		year  = flag.Int("year", wrapped.DefaultYear(time.Now()), "year to wrap")
 		out   = flag.String("out", "wrapped", "directory to write the cards to")
 		facts = flag.Bool("facts", false, "print the cards as text and render nothing")
 		ids   = flag.Bool("ids", false, "label cards with raw ids instead of stand-in names")

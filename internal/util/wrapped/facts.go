@@ -129,6 +129,61 @@ type facts struct {
 	EmojiRiser count
 
 	TopMessage quote
+
+	// The embedding half, gathered in semantic.go. Twins and Rooms are the
+	// closest pair of people and of channels, Loner and OddRoom the ones least
+	// like anything else, Counterparts the ranking of everybody against one
+	// person, and Topics what the year kept coming back to.
+	Twins        pairing
+	Loner        count
+	Rooms        pairing
+	OddRoom      count
+	Counterparts []count
+	Topics       []topic
+
+	// The light half, gathered in oddities.go. Monologue is the longest run of
+	// messages one person sent into a room without anybody answering, and
+	// MonologueRoom is where; Rewritten and Longest are the single most edited
+	// and the single longest message, where Value is versions and characters
+	// rather than a count of anything.
+	Monologue     count
+	MonologueRoom string
+	Shouter       count
+	Laugher       count
+	Asker         count
+	Editor        count
+	Rewritten     count
+	Longest       count
+	SelfReactor   count
+
+	// The singular moments, gathered in moments.go. These are the one-off
+	// things that happened rather than tallies of who did what most often: a
+	// count of who laughed most is a statistic, and the room that went quiet
+	// for three months after somebody said one specific thing is a story.
+	//
+	// Silence is the last thing said before the year's longest quiet spell,
+	// where Count is how many minutes of nothing followed and SilenceRoom is
+	// where. Necromancer is whoever answered the oldest message, Value in
+	// minutes. Catchphrase is the most repeated message, Value times said and
+	// Extra how many different people said it. Jinx is how often two people
+	// said the same thing within a minute of each other, with Key an example.
+	// BusiestMinute is the single loudest minute of the year. PileOn is the
+	// message that collected the most different reactions, Count being how
+	// many kinds.
+	Silence       quote
+	SilenceRoom   string
+	Necromancer   count
+	Catchphrase   count
+	Jinx          count
+	BusiestMinute count
+	PileOn        quote
+
+	// The incidents, gathered in incidents.go: the day a room went off, the
+	// longest two people went at each other, and the message that was
+	// rewritten until it said something else.
+	Incident incident
+	Argument argument
+	CoverUp  coverUp
 }
 
 // quote is a message the Wrapped shows the words of.
@@ -201,6 +256,28 @@ func (o Options) messageView() (string, []any) {
 	)`, o.local("date"), scope), scopeArgs
 }
 
+// openView is messageView with the subject filter left off.
+//
+// Some facts are about what one person did in a room full of other people:
+// who opened a conversation, who was still talking at the end of the night,
+// how long somebody went on without anybody answering. All three are defined
+// by the messages around them, so narrowing the rows to one person first does
+// not narrow the answer — it changes the question. Scoped, "conversations
+// opened" counts every hour the subject went quiet and came back, and the
+// longest monologue becomes every message they ever sent to a channel.
+//
+// The subject filter moves to the outside of the window function instead,
+// which is why these queries take the scope predicate separately. For the
+// server's own Wrapped the predicate is empty and this is the same query.
+func (o Options) openView() string {
+	return fmt.Sprintf(`
+	WITH y AS (
+		SELECT *, %s AS local
+		FROM latest_messages
+		WHERE guild_id = ? AND date >= CAST(? AS TIMESTAMP) AND date < CAST(? AS TIMESTAMP)
+	)`, o.local("date"))
+}
+
 // gather runs every query a Wrapped needs.
 func gather(o Options) (*facts, error) {
 	f := &facts{Options: o}
@@ -246,13 +323,13 @@ func gather(o Options) (*facts, error) {
 	}
 	if f.BusiestDay, err = first(counts(view+`
 		SELECT strftime('%Y-%m-%d', local), COUNT(*) FROM y
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 1`, args(), false)); err != nil {
+		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1`, args(), false)); err != nil {
 		return nil, err
 	}
 	if f.BusiestDay.Key != "" {
 		if err := query(view+`
 			SELECT channel_id FROM y WHERE strftime('%Y-%m-%d', local) = ?
-			GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1`,
+			GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1`,
 			args(f.BusiestDay.Key), func(rows *sql.Rows) error {
 				return rows.Scan(&f.BusiestDayTop)
 			}); err != nil {
@@ -274,7 +351,7 @@ func gather(o Options) (*facts, error) {
 				       d - CAST(row_number() OVER (PARTITION BY author_id ORDER BY d) AS INTEGER) AS grp
 				FROM (SELECT DISTINCT author_id, CAST(local AS DATE) AS d FROM y)
 			) GROUP BY author_id, grp
-		) GROUP BY 1 ORDER BY 2 DESC LIMIT 1`, args(), false)); err != nil {
+		) GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1`, args(), false)); err != nil {
 		return nil, err
 	}
 
@@ -286,6 +363,10 @@ func gather(o Options) (*facts, error) {
 		f.gatherChannels,
 		f.gatherQuote,
 		f.gatherRank,
+		f.gatherSemantic,
+		f.gatherOddities,
+		f.gatherMoments,
+		f.gatherIncidents,
 	} {
 		if err := step(view, args); err != nil {
 			return nil, err
@@ -306,25 +387,27 @@ const minMessages = 100
 func (f *facts) gatherAwards(view string, args func(...any) []any) error {
 	var err error
 
-	// Who opens a room that has gone quiet.
-	if f.Starter, err = first(counts(view+fmt.Sprintf(`
+	// Who opens a room that has gone quiet. Over everybody's messages, with
+	// the subject picked out afterwards: see openView.
+	scope, _ := f.scope("author_id")
+	if f.Starter, err = first(counts(f.openView()+fmt.Sprintf(`
 		SELECT author_id, COUNT(*) FROM (
 			SELECT author_id, date_diff('minute',
 				lag(local) OVER (PARTITION BY channel_id ORDER BY local), local) AS since
 			FROM y
-		) WHERE since IS NULL OR since > %d
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 1`, conversationGap),
+		) WHERE (since IS NULL OR since > %d)%s
+		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1`, conversationGap, scope),
 		args(), false)); err != nil {
 		return err
 	}
 
 	// Who is still talking when everyone else has stopped.
-	if f.LastWord, err = first(counts(view+`
+	if f.LastWord, err = first(counts(f.openView()+fmt.Sprintf(`
 		SELECT author_id, COUNT(*) FROM (
 			SELECT author_id, row_number() OVER (
 				PARTITION BY CAST(local AS DATE) ORDER BY local DESC) AS rn
 			FROM y
-		) WHERE rn = 1 GROUP BY 1 ORDER BY 2 DESC LIMIT 1`,
+		) WHERE rn = 1%s GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1`, scope),
 		args(), false)); err != nil {
 		return err
 	}
@@ -332,18 +415,23 @@ func (f *facts) gatherAwards(view string, args func(...any) []any) error {
 	if f.Essayist, err = first(counts(view+fmt.Sprintf(`
 		SELECT author_id, AVG(length(content)), COUNT(*) FROM y
 		WHERE content <> '' GROUP BY 1 HAVING COUNT(*) >= %d
-		ORDER BY 2 DESC LIMIT 1`, minMessages), args(), true)); err != nil {
+		ORDER BY 2 DESC, 1 LIMIT 1`, minMessages), args(), true)); err != nil {
 		return err
 	}
 
 	// The dead hours are the server's own, not a fixed 2am: a quiet hour is
 	// whichever hour this server is quietest in, so the award means the same
 	// thing whatever hours the server keeps.
-	if f.NightOwl, err = first(counts(view+`
+	//
+	// The quiet hours are the server's, not the subject's, which is the other
+	// reason this one runs over everybody: a person's own quietest four hours
+	// are whenever they sleep, and "posted in their own quiet hours" is not an
+	// award, it is a contradiction.
+	if f.NightOwl, err = first(counts(f.openView()+fmt.Sprintf(`
 		SELECT author_id, COUNT(*) FROM y
-		WHERE strftime('%H', local) IN (
-			SELECT strftime('%H', local) FROM y GROUP BY 1 ORDER BY COUNT(*) ASC LIMIT 4
-		) GROUP BY 1 ORDER BY 2 DESC LIMIT 1`, args(), false)); err != nil {
+		WHERE strftime('%%H', local) IN (
+			SELECT strftime('%%H', local) FROM y GROUP BY 1 ORDER BY COUNT(*) ASC LIMIT 4
+		)%s GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1`, scope), args(), false)); err != nil {
 		return err
 	}
 
@@ -353,7 +441,7 @@ func (f *facts) gatherAwards(view string, args func(...any) []any) error {
 	if f.Reactor, err = first(counts(fmt.Sprintf(`
 		SELECT author_id, COUNT(*) FROM reactions
 		WHERE guild_id = ? AND date >= CAST(? AS TIMESTAMP) AND date < CAST(? AS TIMESTAMP)%s
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 1`, given),
+		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1`, given),
 		f.args(givenArgs...), false)); err != nil {
 		return err
 	}
@@ -365,7 +453,7 @@ func (f *facts) gatherAwards(view string, args func(...any) []any) error {
 		SELECT m.author_id, COUNT(*) FROM reactions r
 		JOIN latest_messages m ON m.id = r.id
 		WHERE r.guild_id = ? AND r.date >= CAST(? AS TIMESTAMP) AND r.date < CAST(? AS TIMESTAMP)%s
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 1`, got),
+		GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1`, got),
 		f.args(gotArgs...), false)); err != nil {
 		return err
 	}
@@ -406,7 +494,7 @@ func (f *facts) gatherMood(_ string, _ func(...any) []any) error {
 	// by being busy.
 	f.MoodiestMonth, err = first(counts(fmt.Sprintf(`
 		SELECT strftime('%%m', %s), 100.0 * COUNT(*) FILTER (WHERE mm.label = ?) / COUNT(*)
-		%s GROUP BY 1 HAVING COUNT(*) >= 200 ORDER BY 2 DESC LIMIT 1`,
+		%s GROUP BY 1 HAVING COUNT(*) >= 200 ORDER BY 2 DESC, 1 LIMIT 1`,
 		f.local("m.date"), from),
 		// The label is bound first because its ? comes first in the text: this
 		// is the one query here whose parameters are not simply the guild and
@@ -430,6 +518,18 @@ var stopwords = []string{
 	"think", "know", "see", "say", "said", "make", "need", "want", "really",
 	"i'm", "it's", "that's", "don't", "didn't", "doesn't", "isn't", "can't",
 	"http", "https", "www", "com", "gif", "yeah", "good", "now", "time",
+	// Function words and filler. These were added when the topic labels came
+	// back as "been · them · because": the word-of-the-year card tolerates a
+	// bland word at number four, but a topic named after three of them is
+	// worse than no topic at all.
+	"been", "them", "their", "these", "those", "into", "such", "does", "done",
+	"over", "after", "before", "other", "each", "same", "ever", "never",
+	"maybe", "probably", "actually", "literally", "basically", "pretty",
+	"should", "could", "much", "many", "every", "thing", "things", "stuff",
+	"something", "someone", "somebody", "anyone", "everyone", "everything",
+	"anything", "nothing", "kinda", "they're", "we're", "you're", "there's",
+	"i've", "i'll", "we've", "they've", "wasn't", "won't", "wouldn't",
+	"couldn't", "shouldn't", "haven't",
 }
 
 func (f *facts) gatherWords(view string, args func(...any) []any) error {
@@ -582,26 +682,54 @@ const (
 // harmless, which is a trade worth making for the case where it does not.
 const selfHarm = `(kill(ing)? myself|\bkms\b|hang myself|end (it all|my life)|suicid|unalive)`
 
-func (f *facts) gatherQuote(view string, args func(...any) []any) error {
+// slurs is the other last line in front of any card that quotes somebody.
+//
+// The mood classifier reads for feeling, not for language. The year's loudest
+// day on a real server opened with a message quoting a slur back at something
+// the poster had been recommended — a joke, read as amused, and entirely fine
+// in the thread it was in. Reprinted in fifty-six point by a bot, under a
+// heading, with no thread around it, it is the server's year-in-review opening
+// with a slur.
+//
+// Deliberately blunt, and deliberately not a moderation feature: it decides
+// what this one bot reprints unprompted, nothing else. The cost of a false
+// positive is one card picking its second choice, which is no cost at all.
+const slurs = `(\bn[i1]gg|\bf[a@]gg|\bretard|\btrann|\bk[i1]ke\b|\bsp[i1]c\b|` +
+	`\bch[i1]nk\b|\bw[e3]tback|\bgook\b|\bcoon\b|\btard\b)`
+
+// quotable is the predicate a message has to pass before the Wrapped sets it in
+// large type. Shared rather than repeated, because there are now several cards
+// that quote somebody and the filters on this are the kind that must not be
+// half-applied on one of them.
+//
+// A link and a raw mention both quote badly: the first is a picture or a video
+// the reactions were really for, and the second sets as <@497544520695808000>
+// because nothing resolves ids inside content. A bare custom emoji has the same
+// problem, in <:shut:1234> form.
+func quotable(content, id string) string {
 	labels := make([]string, len(tender))
 	for i, label := range tender {
 		labels[i] = "'" + label + "'"
 	}
+	return fmt.Sprintf(`
+		  %[1]s NOT LIKE '%%http%%' AND %[1]s NOT LIKE '%%<@%%'
+		  AND %[1]s NOT LIKE '%%<:%%'
+		  AND NOT regexp_matches(lower(%[1]s), '%[3]s')
+		  AND NOT regexp_matches(lower(%[1]s), '%[5]s')
+		  AND NOT EXISTS (
+			SELECT 1 FROM message_moods mm
+			WHERE mm.id = %[2]s AND mm.label IN (%[4]s)
+		  )`, content, id, selfHarm, strings.Join(labels, ", "), slurs)
+}
+
+func (f *facts) gatherQuote(view string, args func(...any) []any) error {
 	return query(view+fmt.Sprintf(`
 		SELECT any_value(y.author_id), any_value(y.content), mode(r.reaction), COUNT(*)
 		FROM y JOIN reactions r ON r.id = y.id
 		WHERE length(y.content) BETWEEN %d AND %d
-		  -- A link and a raw mention both quote badly: the first is a picture
-		  -- or a video the reactions were really for, and the second sets as
-		  -- <@497544520695808000> because nothing resolves ids inside content.
-		  AND y.content NOT LIKE '%%http%%' AND y.content NOT LIKE '%%<@%%'
-		  AND NOT regexp_matches(lower(y.content), '%s')
-		  AND NOT EXISTS (
-			SELECT 1 FROM message_moods mm
-			WHERE mm.id = y.id AND mm.label IN (%s)
-		  )
-		GROUP BY y.id ORDER BY 4 DESC LIMIT 1`,
-		quoteMinLength, quoteMaxLength, selfHarm, strings.Join(labels, ", ")),
+		  AND%s
+		GROUP BY y.id ORDER BY 4 DESC, y.id LIMIT 1`,
+		quoteMinLength, quoteMaxLength, quotable("y.content", "y.id")),
 		args(), func(rows *sql.Rows) error {
 			q := &f.TopMessage
 			return rows.Scan(&q.AuthorID, &q.Content, &q.Emoji, &q.Count)

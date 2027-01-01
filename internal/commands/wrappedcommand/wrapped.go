@@ -25,6 +25,14 @@ const (
 
 	// attachmentsPerMessage is Discord's limit on files in one message.
 	attachmentsPerMessage = 10
+
+	// A full deck names the top posters and rooms, a dozen award winners, the
+	// twins, the loner, the paired rooms, the monologuist and their room, and
+	// the oddities — comfortably past the budget a single chart needs. These
+	// are once-a-year numbers against a fifteen-minute interaction, and a card
+	// that reads "821150..." instead of a name has wasted the whole exercise.
+	nameFetches = 120
+	nameBudget  = 60 * time.Second
 )
 
 type WrappedCommand struct {
@@ -35,6 +43,8 @@ type WrappedCommand struct {
 func (w WrappedCommand) CreateCommandArguments() []discord.ApplicationCommandOption {
 	// Named rather than inlined because MinValue and MaxValue are pointers,
 	// and not min and max, which are builtins worth not shadowing.
+	// The upper bound is the calendar year rather than the default one, so
+	// that somebody can still ask for a year in progress on purpose.
 	earliest, latest := firstYear, time.Now().Year()
 	return []discord.ApplicationCommandOption{
 		discord.ApplicationCommandOptionUser{
@@ -44,7 +54,7 @@ func (w WrappedCommand) CreateCommandArguments() []discord.ApplicationCommandOpt
 		},
 		discord.ApplicationCommandOptionInt{
 			Name:        "year",
-			Description: "Which year to wrap, defaulting to this one",
+			Description: "Which year to wrap, defaulting to the one just gone",
 			Required:    false,
 			MinValue:    &earliest,
 			MaxValue:    &latest,
@@ -71,7 +81,7 @@ func (w WrappedCommand) Handler(event *events.ApplicationCommandInteractionCreat
 	data := event.SlashCommandInteractionData()
 	options := wrapped.Options{
 		GuildID: event.GuildID().String(),
-		Year:    time.Now().Year(),
+		Year:    wrapped.DefaultYear(time.Now()),
 		Offset:  util.ConfigFile.WRAPPED_UTC_OFFSET,
 		Name:    guildName(event),
 	}
@@ -84,7 +94,9 @@ func (w WrappedCommand) Handler(event *events.ApplicationCommandInteractionCreat
 		options.Year = year.Int()
 	}
 
-	cards, err := wrapped.Build(options, util.NewNameResolver(event.Client(), options.GuildID))
+	names := util.NewNameResolver(event.Client(), options.GuildID).Budget(nameFetches, nameBudget)
+
+	cards, err := wrapped.Build(options, names)
 	if err != nil {
 		slog.Error("wrapped: gathering the year", slog.Any("err", err))
 		w.fail(event, "Something went wrong working out the year.")
@@ -138,9 +150,10 @@ func batches(images [][]byte, year int) [][]*discord.File {
 // two optional arguments is otherwise impossible to act on.
 func emptyYear(o wrapped.Options) string {
 	if o.Personal() {
-		return fmt.Sprintf("<@%s> did not post anything here in %d.", o.UserID, o.Year)
+		return fmt.Sprintf("<@%s> did not post anything here in %d. Try another with `year:`.",
+			o.UserID, o.Year)
 	}
-	return fmt.Sprintf("Nothing was posted here in %d.", o.Year)
+	return fmt.Sprintf("Nothing was posted here in %d. Try another with `year:`.", o.Year)
 }
 
 func (w WrappedCommand) fail(event *events.ApplicationCommandInteractionCreate, message string) {

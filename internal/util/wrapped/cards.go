@@ -54,7 +54,20 @@ func deck(f *facts, names *util.NameResolver) []Card {
 		b.channels(),
 		b.words(),
 		b.quote(),
+		b.topics(),
+		b.twins(),
+		b.counterpart(),
+		b.rooms(),
+		b.monologue(),
 		b.awards(),
+		b.trackRecord(),
+		b.oddsAndEnds(),
+		b.strangeScenes(),
+		b.theIncident(),
+		b.theArgument(),
+		b.theCoverUp(),
+		b.theSilence(),
+		b.catchphrase(),
 	})
 
 	// Accents and the footer are set here rather than on each card, so that the
@@ -88,7 +101,7 @@ func compact(cards []*Card) []Card {
 // subject is what to call whoever the Wrapped is about.
 func (b builder) subject() string {
 	if b.Personal() {
-		return b.names.User(b.UserID)
+		return b.user(b.UserID)
 	}
 	if b.Name != "" {
 		return b.Name
@@ -133,14 +146,20 @@ func (b builder) numbers() *Card {
 		}
 		card.Lines = append(card.Lines,
 			fmt.Sprintf("in %s %s", commas(b.Channels), plural(b.Channels, "channel")),
-			fmt.Sprintf("on %s %s of the year", commas(b.Days), plural(b.Days, "day")))
+			fmt.Sprintf("on %s of %s days", commas(b.Days), commas(b.daysSoFar())))
 		return card
 	}
 	card.Lines = []string{
 		fmt.Sprintf("from %s %s in %s %s",
 			commas(b.People), people(b.People), commas(b.Channels), plural(b.Channels, "channel")),
-		fmt.Sprintf("on %s of the year's %d days", commas(b.Days), b.yearLength()),
-		fmt.Sprintf("about %s a day", commas(b.Messages/max(b.Days, 1))),
+		// Against the days that have happened, not the calendar's 365. Run on
+		// the year in progress, the old wording compared the days the server
+		// was busy against days that had not arrived yet and made every
+		// December Wrapped read like a server in decline.
+		fmt.Sprintf("on %s of %s days", commas(b.Days), commas(b.daysSoFar())),
+		// Per day it was used, which is what the line above has just
+		// established, rather than per day on the calendar.
+		fmt.Sprintf("about %s on each of them", commas(b.Messages/max(b.Days, 1))),
 	}
 	return card
 }
@@ -391,6 +410,13 @@ func (b builder) awards() *Card {
 	// Label carries the deed and Value the name, rather than the other way
 	// round: the names are the answers, and the answers belong in the column
 	// the eye runs down.
+	//
+	// Each row is a named title with its number after it, rather than the
+	// sentence the other list cards use. That is the whole difference between
+	// this card and the two after it: three cards of "did this thing the most
+	// → somebody" are indistinguishable at a glance, and a reader has no way
+	// to tell why a given row landed on one of them rather than another. An
+	// award has a name; an odd end does not.
 	var out []Row
 	add := func(c count, format string, args ...any) {
 		if c.Key == "" {
@@ -398,16 +424,396 @@ func (b builder) awards() *Card {
 		}
 		out = append(out, Row{Rank: -1, Label: fmt.Sprintf(format, args...), Value: b.user(c.Key)})
 	}
-	add(b.Starter, "Opened %s conversations", commas(int(b.Starter.Value)))
-	add(b.LastWord, "Had the last word on %s nights", commas(int(b.LastWord.Value)))
-	add(b.Essayist, "Averaged %d characters a message", int(b.Essayist.Value))
-	add(b.NightOwl, "Posted %s times in the dead hours", commas(int(b.NightOwl.Value)))
-	add(b.Reactor, "Gave %s reactions", commas(int(b.Reactor.Value)))
-	add(b.Magnet, "Collected %s reactions", commas(int(b.Magnet.Value)))
+	add(b.Starter, "THE OPENER · %s conversations", commas(int(b.Starter.Value)))
+	add(b.LastWord, "THE CLOSER · %s last words", commas(int(b.LastWord.Value)))
+	add(b.Essayist, "THE ESSAYIST · %d characters a message", int(b.Essayist.Value))
+	add(b.NightOwl, "THE NIGHT OWL · %s in the dead hours", commas(int(b.NightOwl.Value)))
+	add(b.Reactor, "THE ENTHUSIAST · %s reactions given", commas(int(b.Reactor.Value)))
+	add(b.Magnet, "THE MAGNET · %s reactions drawn", commas(int(b.Magnet.Value)))
 	if len(out) < 3 {
 		return nil
 	}
 	return &Card{Eyebrow: "THE AWARDS", Rows: out}
+}
+
+// topics is the five things the year kept coming back to, which is the nearest
+// this bot has to a top-genres card.
+func (b builder) topics() *Card {
+	if len(b.Topics) < 3 {
+		return nil
+	}
+	top := b.Topics[0].Share
+	out := make([]Row, len(b.Topics))
+	for i, t := range b.Topics {
+		out[i] = Row{
+			Label: t.Label,
+			Value: fmt.Sprintf("%.0f%%", 100*t.Share),
+			Share: t.Share / top,
+		}
+	}
+	return &Card{
+		Eyebrow: b.you("WHAT YOU KEPT COMING BACK TO", "WHAT THE SERVER KEPT COMING BACK TO"),
+		Rows:    out,
+	}
+}
+
+// twins is the pair of people whose messages sit closest together.
+//
+// No percentage anywhere on this card. Two people's mean embeddings are
+// nearly always 80-something per cent alike, so the number says far less than
+// it appears to and would be read as a score. What carries the claim is that
+// it is the best of every pair there was, which is a fact a reader can check.
+func (b builder) twins() *Card {
+	if b.Personal() || !b.Twins.Found() {
+		return nil
+	}
+	card := &Card{
+		Eyebrow:  "TWO OF A KIND",
+		Headline: b.user(b.Twins.A) + " & " + b.user(b.Twins.B),
+		Unit:     "write the most alike",
+		Lines: []string{fmt.Sprintf("the closest of %s pairs of people",
+			commas(b.Twins.Of))},
+	}
+	if b.Loner.Key != "" {
+		card.Lines = append(card.Lines,
+			b.user(b.Loner.Key)+" sounds least like anybody else")
+	}
+	return card
+}
+
+func (b builder) rooms() *Card {
+	if b.Personal() || !b.Rooms.Found() {
+		return nil
+	}
+	card := &Card{
+		Eyebrow:  "ROOMS THAT RHYME",
+		Headline: b.channel(b.Rooms.A) + " & " + b.channel(b.Rooms.B),
+		Unit:     "are hard to tell apart",
+		Lines: []string{fmt.Sprintf("the closest of %s pairs of channels",
+			commas(b.Rooms.Of))},
+	}
+	if b.OddRoom.Key != "" {
+		card.Lines = append(card.Lines,
+			"nothing reads like "+b.channel(b.OddRoom.Key))
+	}
+	return card
+}
+
+// counterpartsShown is how many runners-up a personal card prints.
+const counterpartsShown = 4
+
+// counterpart is the personal half of the twins card.
+func (b builder) counterpart() *Card {
+	if !b.Personal() || len(b.Counterparts) < 3 {
+		return nil
+	}
+	// The runners-up, numbered from two, with the nearest already standing as
+	// the headline.
+	//
+	// No bars and no percentages on these rows. The top few people are within
+	// a point or two of cosine of each other, so a bar drawn to scale is the
+	// same bar four times and a bar stretched to fill the card turns a
+	// hairsbreadth into a landslide. The order is the whole finding.
+	shown := b.Counterparts[1:]
+	if len(shown) > counterpartsShown {
+		shown = shown[:counterpartsShown]
+	}
+	out := make([]Row, len(shown))
+	for i, c := range shown {
+		out[i] = Row{Rank: i + 2, Label: b.user(c.Key)}
+	}
+	return &Card{
+		Eyebrow:  "YOU SOUND LIKE",
+		Headline: b.user(b.Counterparts[0].Key),
+		Unit:     "writes most like you",
+		Rows:     out,
+		Lines: []string{b.user(b.Counterparts[len(b.Counterparts)-1].Key) +
+			" is your opposite"},
+	}
+}
+
+// monologue is the longest anybody talked into an empty room.
+func (b builder) monologue() *Card {
+	run := int(b.Monologue.Value)
+	if run < minMonologue {
+		return nil
+	}
+	who := b.you("you", b.user(b.Monologue.Key))
+	return &Card{
+		Eyebrow:  "THE MONOLOGUE",
+		Headline: commas(run),
+		Unit:     "messages in a row",
+		Lines: []string{fmt.Sprintf("%s in %s, with nobody answering",
+			who, b.channel(b.MonologueRoom))},
+	}
+}
+
+// trackRecord is the awards card for a Wrapped about one person.
+//
+// The same facts, turned the other way round. On the server's card the
+// interesting column is who; scoped to one person the who is always the same
+// and the number is the whole point, so the two halves of the row swap over.
+func (b builder) trackRecord() *Card {
+	if !b.Personal() {
+		return nil
+	}
+	var out []Row
+	add := func(c count, label, value string) {
+		if c.Key == "" {
+			return
+		}
+		out = append(out, Row{Rank: -1, Label: label, Value: value})
+	}
+	add(b.Starter, "Conversations you opened", commas(int(b.Starter.Value)))
+	add(b.LastWord, "Nights you had the last word", commas(int(b.LastWord.Value)))
+	add(b.Essayist, "Your average message", fmt.Sprintf("%d characters", int(b.Essayist.Value)))
+	add(b.NightOwl, "Messages in the dead hours", commas(int(b.NightOwl.Value)))
+	add(b.Reactor, "Reactions you gave", commas(int(b.Reactor.Value)))
+	add(b.Magnet, "Reactions you collected", commas(int(b.Magnet.Value)))
+	if len(out) < 3 {
+		return nil
+	}
+	return &Card{Eyebrow: "YOUR TRACK RECORD", Rows: out}
+}
+
+// oddsAndEnds is the card nobody screenshots the numbers from and everybody
+// screenshots.
+//
+// Laid out like the awards for the server and like the track record for one
+// person, for the same reason: whose caps lock it was is the joke when there
+// are sixty-three people, and how many times it was yours is the joke when
+// there is one.
+func (b builder) oddsAndEnds() *Card {
+	var out []Row
+	add := func(c count, deed, personal, value string) {
+		if c.Key == "" || c.Value == 0 {
+			return
+		}
+		if b.Personal() {
+			out = append(out, Row{Rank: -1, Label: personal, Value: value})
+			return
+		}
+		out = append(out, Row{Rank: -1, Label: deed, Value: b.user(c.Key)})
+	}
+	shouted, laughed := int(b.Shouter.Value), int(b.Laugher.Value)
+	asked, edited := int(b.Asker.Value), int(b.Editor.Value)
+	rewrites, longest := int(b.Rewritten.Value), int(b.Longest.Value)
+	self := int(b.SelfReactor.Value)
+
+	add(b.Shouter, fmt.Sprintf("SHOUTED IN CAPS %s TIMES", commas(shouted)),
+		"Shouted in caps", commas(shouted))
+	add(b.Laugher, fmt.Sprintf("Laughed %s times", commas(laughed)),
+		"Times you laughed", commas(laughed))
+	add(b.Asker, fmt.Sprintf("Asked %s questions", commas(asked)),
+		"Questions you asked", commas(asked))
+	add(b.Editor, fmt.Sprintf("Quietly edited %s messages", commas(edited)),
+		"Messages you quietly edited", commas(edited))
+	// A version count of one is every message that was never touched, so the
+	// award only exists once somebody has rewritten something twice.
+	//
+	// Dropped entirely when the cover-up card was built, because that card is
+	// this same fact with the before and the after actually shown. Left in,
+	// the deck says "rewrote one message eight times" on one card and then
+	// spends a whole card on that very message.
+	if rewrites > 1 && b.CoverUp.First == "" {
+		add(b.Rewritten, fmt.Sprintf("Rewrote one message %s times", commas(rewrites)),
+			"Most rewrites of one message", commas(rewrites))
+	}
+	add(b.SelfReactor, fmt.Sprintf("Reacted to their own message %s times", commas(self)),
+		"Times you reacted to yourself", commas(self))
+	add(b.Longest, fmt.Sprintf("Wrote %s characters in one go", commas(longest)),
+		"Your longest message", fmt.Sprintf("%s characters", commas(longest)))
+
+	if len(out) < 4 {
+		return nil
+	}
+	card := &Card{Eyebrow: "ODDS AND ENDS", Rows: out}
+	// Said out loud on the server's edition, because "Laughed 903 times" next
+	// to a name reads just as easily as the server's total as it does as one
+	// person's record. A personal card needs no such line: the rows are in
+	// the second person and the numbers are plainly the subject's own.
+	if !b.Personal() {
+		card.Lines = []string{"the year's record holders"}
+	}
+	return card
+}
+
+// strangeScenes is the card of things that happened once.
+//
+// The rows mix a name and a number in the value column, which the other
+// list cards do not. It is deliberate: each of these is a different shape of
+// fact, and forcing them into one shape would mean dropping the half that has
+// no person attached — the minute everybody talked at once belongs to nobody,
+// and is one of the better lines on the card.
+func (b builder) strangeScenes() *Card {
+	var out []Row
+	add := func(label, value string) {
+		out = append(out, Row{Rank: -1, Label: label, Value: value})
+	}
+
+	if b.Necromancer.Key != "" {
+		late := span(b.Necromancer.Value)
+		if b.Personal() {
+			add("The longest you left a reply", late)
+		} else {
+			add("Answered a message "+late+" late", b.user(b.Necromancer.Key))
+		}
+	}
+	if b.PileOn.AuthorID != "" {
+		kinds := int(b.PileOn.Count)
+		// Not "collected", which is the awards card's word for the person who
+		// drew the most reactions over the year. This row is about one message
+		// drawing many different ones, which is a different fact entirely.
+		if b.Personal() {
+			add("Different reactions on one message", commas(kinds))
+		} else {
+			add(fmt.Sprintf("One message, %d different reactions", kinds),
+				b.user(b.PileOn.AuthorID))
+		}
+	}
+	if b.Jinx.Value > 0 {
+		times := int(b.Jinx.Value)
+		add(b.you("Said it at the same time as somebody",
+			"Said the same thing at the same time"),
+			commas(times)+"×")
+	}
+	if b.BusiestMinute.Key != "" {
+		add(b.you("Your loudest minute: ", "Loudest minute: ")+
+			minuteLabel(b.BusiestMinute.Key),
+			fmt.Sprintf("%s %s", commas(int(b.BusiestMinute.Value)),
+				plural(int(b.BusiestMinute.Value), "message")))
+	}
+
+	if len(out) < 3 {
+		return nil
+	}
+	card := &Card{Eyebrow: "STRANGE SCENES", Rows: out}
+	// The jinx is a count on its own, which says nothing about what was
+	// actually said twice. The example goes above the list, with a line to say
+	// what it is: a quote on a card of statistics is otherwise just a sentence
+	// floating there with nothing to attach it to.
+	if b.Jinx.Key != "" {
+		card.Quote = b.Jinx.Key
+		card.Lines = []string{b.you("you and somebody else, within the minute",
+			"two people, within the minute of each other")}
+	}
+	return card
+}
+
+// theIncident is the day one room did many times its usual traffic, with the
+// first thing said in it that day sitting above the number.
+func (b builder) theIncident() *Card {
+	i := b.Incident
+	day, err := time.Parse("2006-01-02", i.Day)
+	if err != nil || i.Messages == 0 {
+		return nil
+	}
+	card := &Card{
+		Eyebrow:  "THE INCIDENT",
+		Headline: commas(int(i.Messages)),
+		Unit: fmt.Sprintf("messages in %s on %d %s", b.channel(i.Channel),
+			day.Day(), day.Month()),
+		Lines: []string{fmt.Sprintf("%.0f× an ordinary day in there",
+			i.Multiple())},
+	}
+	// The opener goes above the figure, where the template puts a quote, so
+	// the card reads as how it started and then what it turned into.
+	if i.Opener.Content != "" {
+		card.Quote = i.Opener.Content
+		card.Lines = append(card.Lines,
+			b.you("it started with you", "it started with "+b.user(i.Opener.AuthorID)))
+	}
+	return card
+}
+
+// theArgument is the longest two people went back and forth with nobody else
+// getting a word in.
+func (b builder) theArgument() *Card {
+	a := b.Argument
+	if a.Messages == 0 || a.A == "" || a.B == "" {
+		return nil
+	}
+	// Whoever the Wrapped is about goes first, so a personal card reads as
+	// something they did rather than something done near them.
+	one, two := b.user(a.A), b.user(a.B)
+	if b.Personal() {
+		one, two = "you", b.user(a.B)
+		if a.B == b.UserID {
+			two = b.user(a.A)
+		}
+	}
+	card := &Card{
+		Eyebrow:  b.you("YOUR LONGEST EXCHANGE", "THE ARGUMENT"),
+		Headline: commas(int(a.Messages)),
+		Unit:     fmt.Sprintf("messages between %s and %s", one, two),
+		Lines:    []string{"in " + b.channel(a.Channel) + ", with nobody else getting a word in"},
+	}
+	if minutes := int(a.Minutes); minutes > 0 {
+		card.Lines = append(card.Lines, fmt.Sprintf("it took %s",
+			span(a.Minutes)))
+	}
+	return card
+}
+
+// theCoverUp is the message that was rewritten until it said something else.
+func (b builder) theCoverUp() *Card {
+	c := b.CoverUp
+	if c.First == "" || c.Last == "" {
+		return nil
+	}
+	edits := int(c.Versions) - 1
+	card := &Card{
+		Eyebrow: b.you("YOUR COVER-UP", "THE COVER-UP"),
+		Quote:   c.First,
+		Lines: []string{
+			fmt.Sprintf("%s %s later it read", commas(edits), plural(edits, "edit")),
+			"\u201c" + clip(c.Last, quoteMaxLength) + "\u201d",
+		},
+	}
+	if !b.Personal() {
+		card.Lines = append(card.Lines, "— "+b.user(c.AuthorID))
+	}
+	return card
+}
+
+// theSilence is the longest a busy room went without anybody in it.
+//
+// The quote sits above the number because the template puts it there and
+// because it reads in the right order: the last thing anybody said, then how
+// long nothing followed it.
+func (b builder) theSilence() *Card {
+	if b.Silence.Content == "" || b.Silence.Count == 0 {
+		return nil
+	}
+	return &Card{
+		Eyebrow:  "AND THEN NOTHING",
+		Quote:    b.Silence.Content,
+		Headline: span(b.Silence.Count),
+		Unit:     "of nobody saying anything in " + b.channel(b.SilenceRoom),
+		Lines: []string{b.you("— you, and then nobody",
+			"— "+b.user(b.Silence.AuthorID)+", and then nobody")},
+	}
+}
+
+// catchphrase is the thing said most often, word for word.
+func (b builder) catchphrase() *Card {
+	said := int(b.Catchphrase.Value)
+	if b.Catchphrase.Key == "" || said == 0 {
+		return nil
+	}
+	card := &Card{
+		Eyebrow: b.you("WHAT YOU KEPT SAYING", "WHAT THE SERVER KEPT SAYING"),
+		Quote:   b.Catchphrase.Key,
+		Lines: []string{fmt.Sprintf("said %s %s", commas(said),
+			plural(said, "time"))},
+	}
+	// How many people said it is what separates a running joke from one person
+	// with a habit, and on a personal Wrapped the answer is always one.
+	if voices := int(b.Catchphrase.Extra); !b.Personal() && voices > 1 {
+		card.Lines = append(card.Lines,
+			fmt.Sprintf("by %s of you", commas(voices)))
+	}
+	return card
 }
 
 // rows turns counts into a ranked list, with every bar measured against the
@@ -477,6 +883,37 @@ func (o Options) yearLength() int {
 	return int(o.end().Sub(o.start()).Hours() / 24)
 }
 
+// DefaultYear is the year a Wrapped is about when nobody says which.
+//
+// The year just gone, for the whole of January, and the current one after
+// that. A Wrapped is a look back, and the days either side of New Year are
+// exactly when somebody asks for one — at which point "this year" is a few
+// hours old and the honest answer about it is that nothing has happened yet.
+// That is not a hypothetical: the first real run of this command was at 00:49
+// on the first of January and it reported that nothing had been posted.
+//
+// Worth knowing that the clock here is the process's, and a bot in Kubernetes
+// keeps UTC while the person typing the command may be hours behind it. The
+// two disagree about what year it is for as long as that offset, which is why
+// this is a month of slack rather than a day of it.
+func DefaultYear(now time.Time) int {
+	if now.Month() == time.January {
+		return now.Year() - 1
+	}
+	return now.Year()
+}
+
+// daysSoFar is how many days of the year have actually happened.
+//
+// A Wrapped is usually run in the last week of the year it describes, and a
+// year still in progress has fewer days in it than the calendar says. Counting
+// against 365 in March would report a busy server as having been quiet for ten
+// months.
+func (o Options) daysSoFar() int {
+	elapsed := int(time.Since(o.start()).Hours()/24) + 1
+	return min(max(elapsed, 1), o.yearLength())
+}
+
 // clip shortens a tick label to fit under a column.
 //
 // By runes and never past the end: these labels are sliced out of values that
@@ -498,6 +935,36 @@ func monthName(key string) string {
 		return key
 	}
 	return month.Month().String()
+}
+
+// minuteLabel turns a stored minute into something a person reads, dropping the
+// year: the card already says which year it was.
+func minuteLabel(key string) string {
+	at, err := time.Parse("2006-01-02 15:04", key)
+	if err != nil {
+		return key
+	}
+	return at.Format("15:04 on 2 January")
+}
+
+// span puts a number of minutes into the largest unit that still reads as a
+// number somebody can picture.
+//
+// Days all the way up rather than rolling over into years: "412 days" is both
+// more precise and more striking than "over a year", and the absurdity of the
+// number is the entire point of the line it goes on.
+func span(minutes float64) string {
+	m := int(minutes)
+	switch {
+	case m < 120:
+		return fmt.Sprintf("%d %s", m, plural(m, "minute"))
+	case m < 48*60:
+		h := m / 60
+		return fmt.Sprintf("%d %s", h, plural(h, "hour"))
+	default:
+		d := m / (24 * 60)
+		return fmt.Sprintf("%s %s", commas(d), plural(d, "day"))
+	}
 }
 
 func hourLabel(key string) string {

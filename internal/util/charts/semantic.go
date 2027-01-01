@@ -11,6 +11,7 @@ import (
 	"github.com/stollenaar/statisticsbot/internal/database"
 	"github.com/stollenaar/statisticsbot/internal/embeddings"
 	"github.com/stollenaar/statisticsbot/internal/util"
+	"github.com/stollenaar/statisticsbot/internal/util/vector"
 )
 
 const (
@@ -111,7 +112,7 @@ func (c *ChartTracker) similarityData(client *bot.Client, start, end time.Time, 
 				// Scaled to 0-100 so the heatmap's visual map and the network's
 				// edge weights both read as percentages rather than as a
 				// fraction that rounds to nothing.
-				Value: cosine(a.Vector, b.Vector) * 100,
+				Value: vector.Cosine(a.Vector, b.Vector) * 100,
 			})
 		}
 	}
@@ -149,7 +150,7 @@ func (c *ChartTracker) topicScatterData(start, end time.Time, model string) ([]*
 		return nil, fmt.Errorf("projection returned %d points for %d messages", len(points), len(sample))
 	}
 
-	assignments, centroids := kmeans(vectors, topicClusters)
+	assignments, centroids := vector.KMeans(vectors, topicClusters)
 	labels := topicLabels(sample, assignments, centroids)
 
 	c.note(fmt.Sprintf("%d messages · the two axes carry %.0f%% of the variation",
@@ -188,7 +189,7 @@ func (c *ChartTracker) topicDriftData(start, end time.Time, model string) ([]*Ch
 	for i, s := range sample {
 		vectors[i] = s.Vector
 	}
-	assignments, centroids := kmeans(vectors, topicClusters)
+	assignments, centroids := vector.KMeans(vectors, topicClusters)
 	labels := topicLabels(sample, assignments, centroids)
 
 	// month -> cluster -> count. Monthly rather than daily because a sample of
@@ -234,7 +235,7 @@ func topicLabels(sample []database.SampledEmbedding, assignments []int, centroid
 	}
 	for i, s := range sample {
 		c := assignments[i]
-		if sim := cosine(s.Vector, centroids[c]); sim > best[c] {
+		if sim := vector.Cosine(s.Vector, centroids[c]); sim > best[c] {
 			best[c] = sim
 			labels[c] = snippet(s.Content)
 		}
@@ -290,7 +291,7 @@ func (c *ChartTracker) noveltyData(start, end time.Time, model string) ([]*Chart
 		vectors[i] = s.Vector
 	}
 
-	days, err := database.DailySemanticNovelty(c.GuildID, start, end, model, mean(vectors), c.scope())
+	days, err := database.DailySemanticNovelty(c.GuildID, start, end, model, vector.Mean(vectors), c.scope())
 	if err != nil {
 		return nil, err
 	}

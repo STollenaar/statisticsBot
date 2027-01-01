@@ -55,6 +55,13 @@ func init() {
 				gateway.IntentGuilds|gateway.IntentGuildMessages|gateway.IntentGuildMembers|gateway.IntentMessageContent|gateway.IntentGuildMessageReactions,
 			),
 		),
+		// disgo requests no members at all by default, so cache.FlagMembers only
+		// ever held whoever had spoken since the last restart: every other name
+		// fell through to a REST fetch, and past the fetch budget, to a raw
+		// snowflake. IntentGuildMembers is already requested, so asking for the
+		// full list on connect costs one chunk request per guild and makes
+		// every later lookup local.
+		bot.WithMemberChunkingFilter(bot.MemberChunkingFilterAll),
 		bot.WithCacheConfigOpts(
 			cache.WithCaches(
 				cache.FlagGuilds,
